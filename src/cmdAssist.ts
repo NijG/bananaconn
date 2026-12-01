@@ -115,7 +115,7 @@ export class CmdAssist {
 
   private learn() {
     const buf = this.term.buffer.active;
-    if (buf.type !== "normal") return;
+    if (buf.type !== "normal" || !this.belowIsBlank()) return;
     const line = this.logicalLine();
     if (!line) return;
     const at = line.cells.findIndex((c) => c.row === line.cursorRow && c.col >= line.cursorCol);
@@ -144,10 +144,35 @@ export class CmdAssist {
     return kind === "aix" || kind === "hpux" || kind === "solaris";
   }
 
+  /** Nothing is written under the cursor's line on the screen. At a shell
+   * prompt that always holds; a full-screen program that keeps the normal
+   * screen (vi, more, pg on AIX) fills the rows below with text, "~" lines or
+   * its status line. */
+  private belowIsBlank(): boolean {
+    const buf = this.term.buffer.active;
+    let y = buf.cursorY + 1;
+    // The rest of a long command line wrapped onto the next rows.
+    while (y < this.term.rows && buf.getLine(buf.baseY + y)?.isWrapped) y++;
+    for (; y < this.term.rows; y++) if (buf.getLine(buf.baseY + y)?.translateToString(true).trim()) return false;
+    return true;
+  }
+
+  /** The keys go to a shell command line (the learnt prompt starts the
+   * cursor's line), not to a program such as vi that reads the arrow keys. */
+  private atCommandLine(): boolean {
+    if (this.term.buffer.active.type !== "normal" || this.term.modes.applicationCursorKeysMode) return false;
+    if (this.prompt === null) this.learn();
+    return this.typed() !== null && this.belowIsBlank();
+  }
+
   /** Move through this host's history and put the command on the line (clearing
    * it first with Ctrl-U). Returns false when there is nothing to recall, so the
    * arrow key falls through to the server. */
   private recallStep(up: boolean): boolean {
+    if (!this.atCommandLine()) {
+      this.recall = null;
+      return false;
+    }
     if (!this.recall) {
       if (!up) return false; // Down with no recall under way: leave the line alone
       const items = recentCommands(this.host());
