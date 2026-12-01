@@ -86,6 +86,19 @@ import { actionFor, appTakesInTerminal, keyHint, SNIPPET_PREFIX, withKey } from 
  * order; each tab turns them into its own key mode's bytes. */
 const MARKED_KEYS: EditKey[] = ["Delete", "Home", "End", "Backspace"];
 
+/** What a server prints when it has no terminfo entry for the terminal type
+ *  ("XTERM-256COLOR: Unknown terminal type" on AIX), matched in the raw bytes
+ *  so output need not be decoded for it. */
+const UNKNOWN_TERM = new TextEncoder().encode("nknown terminal type");
+function hasBytes(hay: Uint8Array, needle: Uint8Array): boolean {
+  for (let i = hay.indexOf(needle[0]); i !== -1 && i + needle.length <= hay.length; i = hay.indexOf(needle[0], i + 1)) {
+    let j = 1;
+    while (j < needle.length && hay[i + j] === needle[j]) j++;
+    if (j === needle.length) return true;
+  }
+  return false;
+}
+
 import { beep, canOsNotify, confirmDialog, contextMenu, ensureNotifyPermission, errorText, esc, h, isScreenLocked, modal, osNotify, promptDialog, requestAttention, sheetCell, timestamp, toast, setPressed, type MenuItem } from "../ui";
 import type { BroadcastInput, EditKey, InputKind, MonitorInfo, StatusInfo, Tab, View, ViewState, Workspace } from "../workspace";
 
@@ -3369,6 +3382,7 @@ export class TerminalView implements View {
     this.ackTimer = 0;
     this.acked = 0;
     this.early = [];
+    this.termTypeHinted = false;
     const p = this.session.protocol as "ssh" | "telnet" | "serial";
     // Text written into the terminal is not translated on screen; tr() does it here.
     this.writeNote(`\x1b[90m${tr(`${PROTOCOLS[p].label} ${endpoint(this.session)}에 연결하는 중...`)}\x1b[0m\r\n`);
@@ -3391,6 +3405,7 @@ export class TerminalView implements View {
         forwards: String(this.session.options.forwards ?? ""),
         compression: !!this.session.options.compression,
         agentForward: !!this.session.options.agentForward,
+        termType: p === "serial" ? "" : String(this.session.options.termType ?? ""),
         rows: this.term.rows,
         cols: this.term.cols,
         serial: p === "serial" ? { ...serialSettings(this.session.options), io: state.settings.serialIo } : null,
@@ -3931,6 +3946,29 @@ export class TerminalView implements View {
     row?.insertBefore(edit, row.lastElementChild);
   }
 
+  /** The server said it does not know the terminal type (once per connection). */
+  private termTypeHinted = false;
+  /** "XTERM-256COLOR: Unknown terminal type" (AIX): vi falls back to line
+   *  mode. Point at the session's terminal type option. */
+  private hintTermType() {
+    this.termTypeHinted = true;
+    const p = this.session.protocol;
+    if (p !== "ssh" && p !== "telnet") return;
+    const saved = state.sessions.some((s) => s.id === this.session.id);
+    const edit = async () => {
+      const s = state.sessions.find((x) => x.id === this.session.id);
+      if (!s) return;
+      const res = await (await import("../sessionEditor")).editSession(s);
+      if (res?.connect && !this.disposed) this.reconnect();
+    };
+    toast(
+      "서버가 이 터미널 종류를 모릅니다. 세션 편집에서 터미널 종류를 xterm이나 vt100으로 바꾼 뒤 다시 연결하세요.",
+      "info",
+      15000,
+      saved ? { label: "세션 편집", run: () => void edit() } : undefined,
+    );
+  }
+
   private decoder = new TextDecoder();
   /** Trigger patterns compiled once and cached by source, so a busy stream does
    *  not rebuild the same regex for every output line. null = malformed pattern. */
@@ -3944,6 +3982,7 @@ export class TerminalView implements View {
   /** React to server output: arm the "done" notification, and match trigger
    * rules line by line. Only decodes when one of those is actually in use. */
   private onOutput(bytes: Uint8Array) {
+    if (!this.termTypeHinted && hasBytes(bytes, UNKNOWN_TERM)) this.hintTermType();
     if (this.notifyDone) this.armNotify();
     const rules = state.settings.triggers;
     if (!this.notifyDone && !(rules && rules.length)) return;

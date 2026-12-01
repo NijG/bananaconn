@@ -411,6 +411,25 @@ pub struct OpenRequest {
     /// SSH / Telnet: the session's proxy (proxy.rs).
     #[serde(default)]
     pub proxy: Option<crate::proxy::ProxyConfig>,
+    /// SSH / Telnet: the terminal type the server is told ("xterm", "vt100").
+    /// Empty: automatic (xterm-256color; Telnet falls back to xterm, vt100).
+    #[serde(default)]
+    pub term_type: String,
+}
+
+/// The session's terminal type: None for automatic, or a terminfo name.
+/// Anything else is refused rather than passed on to ssh.exe or the server.
+fn term_type(raw: &str) -> Result<Option<String>, String> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return Ok(None);
+    }
+    let ok = t.len() <= 40 && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b)) && t.as_bytes()[0].is_ascii_alphanumeric();
+    if ok {
+        Ok(Some(t.to_ascii_lowercase()))
+    } else {
+        Err(format!("터미널 종류 이름이 올바르지 않습니다: {t}"))
+    }
 }
 
 #[derive(Deserialize, Clone)]
@@ -505,10 +524,10 @@ pub async fn term_open(
             let (rows, cols) = (req.rows, req.cols);
             let username = req.username.clone();
             // Not `?`: the output pump is running and must be closed below.
-            match crate::proxy::auth_for(&app, req.proxy.as_ref()) {
-                Ok(auth) => {
+            match term_type(&req.term_type).and_then(|t| crate::proxy::auth_for(&app, req.proxy.as_ref()).map(|a| (t, a))) {
+                Ok((term, auth)) => {
                     let route = req.proxy.clone().map(|p| (p, auth));
-                    tauri::async_runtime::spawn_blocking(move || open_telnet(&host, port, &username, cred, rows, cols, out, route))
+                    tauri::async_runtime::spawn_blocking(move || open_telnet(&host, port, &username, cred, rows, cols, term, out, route))
                         .await
                         .map_err(|e| e.to_string())
                         .and_then(|r| r)
@@ -1092,8 +1111,9 @@ fn open_ssh(app: &AppHandle, req: &OpenRequest, cred: Option<vault::Resolved>, o
         req.username.clone()
     };
 
+    let term = term_type(&req.term_type)?;
     let mut cmd = CommandBuilder::new("ssh");
-    cmd.env("TERM", "xterm-256color");
+    cmd.env("TERM", term.as_deref().unwrap_or("xterm-256color"));
     cmd.args(["-p", &req.port.unwrap_or(22).to_string()]);
     cmd.args(["-o", &format!("ServerAliveInterval={}", req.keepalive.unwrap_or(30))]);
     let mut rules = Vec::new();
@@ -1229,6 +1249,7 @@ fn open_telnet(
     cred: Option<vault::Resolved>,
     rows: u16,
     cols: u16,
+    term: Option<String>,
     out: Arc<OutPump>,
     proxy: Option<(crate::proxy::ProxyConfig, crate::proxy::Auth)>,
 ) -> Result<Arc<Session>, String> {
@@ -1313,7 +1334,7 @@ fn open_telnet(
 
     let rs = session.clone();
     std::thread::spawn(move || {
-        let mut parser = telnet::Parser::new();
+        let mut parser = telnet::Parser::with_term(term.as_deref());
         let mut buf = [0u8; 16384];
         // 1 when the connection broke (reset, aborted) rather than being closed
         // by the server or by us: the frontend may reconnect only then.
@@ -1639,6 +1660,17 @@ mod ssh_arg_tests {
         assert!(forward_args("X 1").is_err());
         assert!(forward_args("L -oProxyCommand=x").is_err());
         assert!(forward_args("L 80 ; calc").is_err());
+    }
+
+    #[test]
+    fn terminal_type_names() {
+        use super::term_type;
+        assert_eq!(term_type(" ").unwrap(), None);
+        assert_eq!(term_type("VT100").unwrap().as_deref(), Some("vt100"));
+        assert_eq!(term_type("xterm-256color").unwrap().as_deref(), Some("xterm-256color"));
+        for bad in ["-oX", "x y", "vt\r100", "a=b", &"x".repeat(41)] {
+            assert!(term_type(bad).is_err(), "{bad:?}");
+        }
     }
 }
 

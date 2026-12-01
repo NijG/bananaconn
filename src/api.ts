@@ -104,6 +104,8 @@ export interface TermOpen {
   forwards?: string;
   compression?: boolean;
   agentForward?: boolean;
+  /** SSH / Telnet: terminal type told to the server; empty = automatic. */
+  termType?: string;
   rows: number;
   cols: number;
   serial?: { baud: number; dataBits: number; parity: string; stopBits: number; flow: string; io?: "fast" | "compat" } | null;

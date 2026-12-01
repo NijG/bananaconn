@@ -46,7 +46,16 @@ pub struct Parser {
     refused: [[bool; 256]; 2],
     /// Set once the server asked for window-size reports.
     pub naws: bool,
+    /// Terminal types offered, best first (RFC 1091). A server that does not
+    /// know the first one (AIX has no xterm-256color) asks again for the next.
+    types: Vec<Vec<u8>>,
+    /// TTYPE SEND requests answered so far.
+    ttype_asked: usize,
 }
+
+/// Offered when the session does not name a terminal type: xterm.js is an
+/// xterm, and vt100 is known everywhere.
+const AUTO_TYPES: [&str; 3] = ["XTERM-256COLOR", "XTERM", "VT100"];
 
 /// Result of feeding received bytes: terminal data plus protocol replies.
 pub struct Feed {
@@ -58,6 +67,16 @@ pub struct Feed {
 
 impl Parser {
     pub fn new() -> Self {
+        Self::with_term(None)
+    }
+
+    /// `term`: the one terminal type to report (already checked by the caller),
+    /// or None for the automatic list.
+    pub fn with_term(term: Option<&str>) -> Self {
+        let types = match term {
+            Some(t) => vec![t.to_ascii_uppercase().into_bytes()],
+            None => AUTO_TYPES.iter().map(|t| t.as_bytes().to_vec()).collect(),
+        };
         Self {
             state: State::Data,
             sub: Vec::new(),
@@ -65,7 +84,18 @@ impl Parser {
             local: [false; 256],
             refused: [[false; 256]; 2],
             naws: false,
+            types,
+            ttype_asked: 0,
         }
+    }
+
+    /// The type for the next TTYPE SEND (RFC 1091): each in turn, the last
+    /// one once more to mark the end of the list, then from the start again.
+    fn next_type(&mut self) -> &[u8] {
+        let n = self.types.len();
+        let at = (self.ttype_asked % (n + 1)).min(n - 1);
+        self.ttype_asked += 1;
+        &self.types[at]
     }
 
     pub fn feed(&mut self, input: &[u8]) -> Feed {
@@ -188,7 +218,8 @@ impl Parser {
     fn subnegotiation(&mut self, out: &mut Feed) {
         if self.sub.first() == Some(&OPT_TTYPE) && self.sub.get(1) == Some(&TTYPE_SEND) {
             out.replies.extend_from_slice(&[IAC, SB, OPT_TTYPE, TTYPE_IS]);
-            out.replies.extend_from_slice(b"XTERM-256COLOR");
+            let t = self.next_type().to_vec();
+            out.replies.extend_from_slice(&t);
             out.replies.extend_from_slice(&[IAC, SE]);
         }
     }
@@ -291,6 +322,27 @@ mod tests {
         let mut p = Parser::new();
         let f = p.feed(&[IAC, SB, OPT_TTYPE, TTYPE_SEND, IAC, SE]);
         assert!(f.replies.windows(14).any(|w| w == b"XTERM-256COLOR"));
+    }
+
+    fn ttype_answers(p: &mut Parser, times: usize) -> Vec<String> {
+        (0..times)
+            .map(|_| {
+                let f = p.feed(&[IAC, SB, OPT_TTYPE, TTYPE_SEND, IAC, SE]);
+                let body = &f.replies[4..f.replies.len() - 2];
+                String::from_utf8(body.to_vec()).unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn offers_simpler_types_when_asked_again() {
+        // RFC 1091: each type in turn, the last repeated to end the list, then
+        // the first again (a server that found none goes back to it).
+        let mut p = Parser::new();
+        assert_eq!(ttype_answers(&mut p, 5), ["XTERM-256COLOR", "XTERM", "VT100", "VT100", "XTERM-256COLOR"]);
+        // A type chosen in the session is the only one reported.
+        let mut p = Parser::with_term(Some("vt220"));
+        assert_eq!(ttype_answers(&mut p, 3), ["VT220", "VT220", "VT220"]);
     }
 
     #[test]

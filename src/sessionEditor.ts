@@ -46,6 +46,18 @@ function optionsFields(p: Protocol, o: Record<string, unknown>): string {
       <input name="opt.wolMac" value="${esc(o.wolMac ?? "")}" placeholder="AA:BB:CC:DD:EE:FF" spellcheck="false" autocomplete="off"/></label>
     <label class="field"><span>브로드캐스트 주소 (선택, 다른 서브넷이면 지정)</span>
       <input name="opt.wolBroadcast" value="${esc(o.wolBroadcast ?? "")}" placeholder="192.168.1.255" spellcheck="false" autocomplete="off"/></label>`;
+  // The terminal type the server is told. A type the server has no terminfo
+  // entry for (AIX: xterm-256color) leaves vi and other full-screen programs
+  // in line mode. A stored type that is not in the list stays selectable.
+  const termType = () => {
+    const now = String(o.termType ?? "");
+    const types = ["", "xterm", "vt220", "vt100"];
+    if (!types.includes(now)) types.push(now);
+    return `<label class="field"><span>터미널 종류 (TERM)</span><select name="opt.termType">
+        ${types.map((t) => `<option value="${esc(t)}" ${t === now ? "selected" : ""}>${t ? esc(t) : "자동 (xterm-256color)"}</option>`).join("")}
+      </select></label>
+      <p class="muted small">서버가 모르는 종류면 vi 같은 전체 화면 프로그램이 한 줄씩 나옵니다. AIX 같은 서버에서는 xterm이나 vt100을 고르세요.</p>`;
+  };
   switch (p) {
     case "ssh":
       return `${keyModeField(o.keyMode, o.backspace)}<div class="grid-2">
@@ -60,6 +72,7 @@ function optionsFields(p: Protocol, o: Record<string, unknown>): string {
           ${check("compression", "압축 사용 (느린 회선)", !!o.compression)}
           ${check("agentForward", "SSH 에이전트 전달", !!o.agentForward)}
         </div>
+        ${termType()}
         ${startup()}
         ${wol()}`;
     case "sftp":
@@ -120,6 +133,7 @@ function optionsFields(p: Protocol, o: Record<string, unknown>): string {
     case "telnet":
       return `${keyModeField(o.keyMode, o.backspace)}
         ${check("pacedPaste", "콘솔 서버 연결 (여러 줄을 장비가 받아들이는 대로 한 줄씩 보냄)", !!o.pacedPaste)}
+        ${termType()}
         ${startup()}
         ${wol()}
         ${gatewayField(o.gateway)}`;
