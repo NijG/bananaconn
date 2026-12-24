@@ -343,11 +343,20 @@ shortcuts match the physical key, so they also work with an input method such as
 
 ## Privacy
 
-BananaConn. collects no personal data and sends nothing about you or your sessions anywhere. The only connection it
-makes on its own is the update check: it downloads `latest.json` from this repository’s releases (or from the NAS
-folder you set), at startup and every 30 minutes. GitHub sees that request like any download. Turn it off with
-*Settings → Updates → Check for updates automatically*; you can still check by hand. Every other connection is
-one you open.
+The full policy is in [PRIVACY.md](PRIVACY.md): what is stored on your PC and for how long, where secrets are kept,
+every connection the app makes, what goes to an AI service you configure, and how to delete it all.
+
+In short: the developer receives nothing. BananaConn. has no account, no telemetry and no server of its own, and your
+data stays on your PC. Two connections happen without you starting them, and both can be turned off:
+
+- the update check, which downloads `latest.json` from this repository’s releases (or from the NAS folder you set)
+  at startup and every 30 minutes; GitHub sees that request like any download (*Settings → Updates → Check for
+  updates automatically*);
+- the remote resource monitor, which opens a second connection to the server of each SSH or Telnet tab you open, with
+  the same sign-in, to show its CPU and memory (*Settings → Sessions*).
+
+The AI assistant does nothing until you add a provider; with a cloud provider, what you send goes to that provider
+under your account and its terms.
 
 ## Code signing
 
@@ -369,13 +378,15 @@ The installer adds an uninstaller to *Settings → Apps → Installed apps*; see
 
 | What | Where |
 | --- | --- |
-| Sessions, settings, credential list (no secrets) | `%APPDATA%\com.administrator.bananaconn\` |
-| Window state, interface storage | `%LOCALAPPDATA%\com.administrator.bananaconn\` |
+| Sessions, credential list (no secrets), master password hash, window state | `%APPDATA%\com.administrator.bananaconn\` |
+| Settings, histories, AI conversations (interface storage) | `%LOCALAPPDATA%\com.administrator.bananaconn\` |
 | Passwords and passphrases | Windows Credential Manager, entries ending in `.BananaConn` |
 | Logs and the risky-command audit log | `Documents\BananaConn\logs\` (or the folder set in Settings) |
 | Temporary files (edits, downloads, update installers) | `%TEMP%\BananaConn\` |
 
-Uninstalling from *Settings → Apps* removes the program; sessions and logs stay unless you delete the folders above.
+Uninstalling from *Settings → Apps* removes the program. The setup (.exe) uninstaller can also delete the two
+application data folders if you tick that option; everything else above stays until you delete it (see
+[PRIVACY.md](PRIVACY.md#6-deleting-your-data)).
 
 ## Building from source
 
