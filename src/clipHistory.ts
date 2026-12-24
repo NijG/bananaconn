@@ -4,7 +4,7 @@
 import { clearClipboardHistory, clipboardHistory, removeClipboardHistory, writeClipboard } from "./clipboard";
 import { icon } from "./icons";
 import { tr } from "./i18n";
-import { esc, markTerms, matchesTerms, modal, searchTerms, toast } from "./ui";
+import { esc, filterClear, markTerms, matchesTerms, modal, searchTerms, toast } from "./ui";
 
 export function openClipboardHistory() {
   const m = modal({
@@ -13,7 +13,7 @@ export function openClipboardHistory() {
     width: 560,
     // Only the copied texts are skipped (on .clip-item): the delete buttons'
     // tooltips and the "nothing yet" note are app text to translate.
-    body: `<label class="pane-filter clip-filter">${icon("Search", 13)}<input placeholder="필터" spellcheck="false"/></label>
+    body: `<label class="pane-filter clip-filter">${icon("Search", 13)}<input placeholder="필터" spellcheck="false"/>${filterClear()}</label>
       <p class="muted small clip-hint" hidden>Ctrl+클릭으로 여러 개를 고르면 고른 순서대로 한 줄에 하나씩 한꺼번에 복사할 수 있습니다.</p>
       <div class="clip-hist"></div>`,
     footer: `<button class="btn" data-close>닫기</button><button class="btn btn-danger-ghost" data-clear>${icon("Trash2", 14)}기록 지우기</button><button class="btn btn-primary" data-join hidden>${icon("Copy", 14)}<span></span></button>`,
@@ -49,7 +49,9 @@ export function openClipboardHistory() {
     joinBtn.hidden = picked.length < 2;
     joinBtn.querySelector("span")!.textContent = tr(`선택한 ${picked.length}개 복사`);
     if (!all.length) {
-      list.innerHTML = `<p class="muted small">복사한 내용이 아직 없습니다.</p>`;
+      // What comes here (writeClipboard: the app's own copies) and what never does.
+      list.innerHTML = `<p class="muted small">복사한 내용이 아직 없습니다.</p>
+        <p class="muted small">이 앱에서 복사한 내용(터미널에서 선택한 글자, 복사 버튼으로 복사한 주소·경로 등)이 최근 30개까지 여기에 쌓이고, 골라서 다시 복사할 수 있습니다. 비밀번호나 토큰이 든 줄은 남기지 않습니다.</p>`;
       if (clearBtn) clearBtn.hidden = true;
       return;
     }

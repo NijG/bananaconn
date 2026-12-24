@@ -2,6 +2,11 @@
 // imported, so the bundle does not carry the whole icon set.
 
 import {
+  TextCursorInput,
+  Undo2,
+  Ellipsis,
+  Volume2,
+  ChevronsDown,
   AppWindow,
   ArrowUp,
   ArrowDown,
@@ -119,6 +124,8 @@ import {
   Palette,
   Pilcrow,
   Users,
+  Gauge,
+  SearchCode,
 } from "lucide";
 
 type IconNode = Parameters<typeof createElement>[0];
@@ -134,7 +141,7 @@ const ICONS: Record<string, IconNode> = {
   LayoutGrid, Lock, Maximize2, Minus, Monitor, PanelLeft, Pencil, Play, Plus, Radar, Radio, RefreshCw, Repeat, RotateCcw, RotateCw, Rows2, Save,
   ScreenShare, ScrollText, Search, Server, Settings, ShieldAlert, ShieldCheck, Sparkles, Square, SquareTerminal, StickyNote, Star, Table,
   Trash2, TriangleAlert, Unlink, Upload, WifiOff, X, ZoomIn, ZoomOut,
-  Activity, Braces, Timer, TimerOff, Circle, CircleStop, Clock, FilePlus, FileText, Globe, ListFilter, Highlighter, LockKeyhole, Network, PanelRight, Unplug, Usb, Waypoints, WrapText, Zap, Pilcrow, Users,
+  Activity, Braces, Timer, TimerOff, Circle, CircleStop, Clock, FilePlus, FileText, Globe, ListFilter, Highlighter, LockKeyhole, Network, PanelRight, Unplug, Usb, Waypoints, WrapText, Zap, Pilcrow, Users, TextCursorInput, Undo2, Ellipsis, Volume2, ChevronsDown, Gauge, SearchCode,
 };
 
 const cache = new Map<string, string>();

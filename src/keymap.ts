@@ -40,14 +40,17 @@ export const ACTIONS: ActionDef[] = [
   // App
   g("app.help", "도움말", ["F1"], { note: "터미널 안에서는 원격 프로그램으로 보냄", terminalKeeps: true }),
   g("app.newSession", "새 세션", ["Ctrl+Shift+N"]),
-  g("app.commandPalette", "명령 팔레트", ["Ctrl+K"], { note: "명령·세션 빠른 검색" }),
+  // Ctrl+Shift+P too: the palette's key in Windows Terminal and VS Code, tried first by many.
+  g("app.commandPalette", "명령 팔레트", ["Ctrl+K", "Ctrl+Shift+P"], { note: "명령·세션 빠른 검색" }),
   g("app.quickConnect", "빠른 연결 칸으로", ["Ctrl+Shift+K"]),
   g("app.toggleSidebar", "사이드바 접기·펴기", ["Ctrl+Shift+B"]),
   g("app.searchSessions", "세션 검색", ["Ctrl+F"], { note: "열린 탭이 없을 때", terminalKeeps: true }),
-  g("app.settings", "설정 열기"),
+  g("app.settings", "설정 열기", ["Ctrl+,"]),
   g("app.shortcuts", "단축키 설정 열기"),
   g("app.vault", "자격 증명 보관함"),
   g("app.clipboardHistory", "클립보드 히스토리", [], { note: "최근 복사한 내용에서 골라 붙여넣기" }),
+  // Otherwise only in a terminal's snippet menu: found by name in the palette too.
+  g("app.snippets", "명령 스니펫 관리", [], { note: "자주 쓰는 명령을 저장해 두고 터미널에 보내기" }),
   g("app.tunnels", "SSH 터널 관리자"),
   g("app.netTools", "네트워크 도구"),
   g("app.subnet", "서브넷 계산", [], { note: "IP와 접두사로 네트워크·호스트 범위 계산" }),

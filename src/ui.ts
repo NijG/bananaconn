@@ -61,6 +61,8 @@ export function timestamp(): string {
 
 /** How long, in whole minutes: "12분", "3시간 5분". */
 export function elapsedText(ms: number): string {
+  // Some, but not a minute yet (a tab just connected): not "0분".
+  if (ms > 0 && ms < 60000) return "1분 미만";
   const m = Math.max(0, Math.floor(ms / 60000));
   return m < 60 ? `${m}분` : `${Math.floor(m / 60)}시간 ${m % 60}분`;
 }
@@ -169,32 +171,72 @@ export function listKeys(search: HTMLInputElement, list: HTMLElement, itemSelect
 }
 
 /** A view's toolbar shows its buttons' captions only while they all fit; once
- * they do not, the bar goes icon-only (".bar-icons", each button keeps its
- * title). Measured, not a fixed width: the captions vary (a device's name, a
- * key mode), and buttons that shrank broke their captions over two lines
- * spilling out of the bar. Checked again when the bar resizes or a caption
- * or button changes. Returns the call that stops watching. */
+ * they do not, the minor captions go first (".bar-compact": the spans marked
+ * "minor", on buttons whose icon is familiar), then the bar goes icon-only
+ * (".bar-icons", each button keeps its title), and then (a narrow split) the
+ * last buttons move into a "더 보기" menu at the bar's end, each with its icon,
+ * name and key. Measured, not a fixed width: the captions vary (a device's
+ * name, a key mode), and buttons that shrank broke their captions over two
+ * lines spilling out of the bar. Checked again when the bar resizes or a
+ * caption or button changes. Returns the call that stops watching. */
 export function fitToolbar(view: HTMLElement): () => void {
   const bar = view.querySelector<HTMLElement>(".view-bar");
   const actions = bar?.querySelector<HTMLElement>(".view-actions");
   if (!bar || !actions) return () => {};
   const over = () => actions.scrollWidth > actions.clientWidth + 1;
+  // Shown only while some button is in it ([data-need]); the buttons moved
+  // there are marked [data-over]. Data attributes, not the class: a change
+  // to them must not start fit() again (the watch below).
+  const more = h("button", { class: "tool bar-more", type: "button", title: "더 보기" });
+  more.innerHTML = icon("Ellipsis", 15);
+  actions.append(more);
   const fit = () => {
     // Off screen (a parked tab): nothing to measure until it is shown.
     if (!bar.clientWidth) return;
-    bar.classList.remove("bar-icons", "bar-scroll");
+    bar.classList.remove("bar-compact", "bar-icons");
+    actions.querySelectorAll("[data-over]").forEach((el) => el.removeAttribute("data-over"));
+    more.removeAttribute("data-need");
+    if (over()) bar.classList.add("bar-compact");
     if (over()) bar.classList.add("bar-icons");
-    // Icons alone still too wide (a narrow split): a thin scrollbar says
-    // there are more buttons, which were cut off unseen at the edge.
-    if (over()) bar.classList.add("bar-scroll");
+    if (!over()) return;
+    more.setAttribute("data-need", "");
+    const shown = [...actions.children].filter((el): el is HTMLElement => el !== more && el instanceof HTMLElement && el.offsetWidth > 0);
+    for (let i = shown.length - 1; i >= 0 && over(); i--) shown[i].setAttribute("data-over", "");
+    // No divider left last, beside the menu.
+    for (let i = shown.length - 1; i >= 0; i--) {
+      if (shown[i].hasAttribute("data-over")) continue;
+      if (shown[i].classList.contains("tool-sep")) shown[i].setAttribute("data-over", "");
+      else break;
+    }
   };
-  // The mouse wheel scrolls such a bar sideways.
-  const wheel = (e: WheelEvent) => {
-    if (!bar.classList.contains("bar-scroll") || !e.deltaY || e.deltaX) return;
-    e.preventDefault();
-    actions.scrollLeft += e.deltaY;
-  };
-  actions.addEventListener("wheel", wheel, { passive: false });
+  more.addEventListener("click", () => {
+    const r = more.getBoundingClientRect();
+    const items = [...actions.querySelectorAll<HTMLButtonElement>("button[data-over]")].map((btn): MenuItem => {
+      const title = btn.title || btn.getAttribute("aria-label") || "";
+      // "찾기 (Ctrl+F)": the name, and the key as the item's hint (not a
+      // remark in brackets: "(설정 파일을 붙여넣듯이)").
+      const key = /^(.*?)\s*\(((?:Ctrl|Alt|Shift)\+[^()]*|F\d{1,2})\)$/.exec(title);
+      const caption = btn.querySelector(":scope > span")?.textContent?.trim();
+      return {
+        label: caption || (key ? key[1] : title),
+        hint: key?.[2],
+        iconSvg: btn.querySelector("svg")?.outerHTML,
+        disabled: btn.disabled,
+        // Pressed where the menu was: a button that opens a menu of its own
+        // places it by the button, which is not on screen.
+        action: () =>
+          setTimeout(() => {
+            btn.getBoundingClientRect = () => r;
+            try {
+              btn.click();
+            } finally {
+              delete (btn as Partial<HTMLButtonElement>).getBoundingClientRect;
+            }
+          }),
+      };
+    });
+    contextMenu(r.left, r.bottom + 4, items);
+  });
   const sized = new ResizeObserver(fit);
   sized.observe(bar);
   // The whole bar, not only the buttons: a chip or state beside them that
@@ -207,7 +249,6 @@ export function fitToolbar(view: HTMLElement): () => void {
   return () => {
     sized.disconnect();
     changed.disconnect();
-    actions.removeEventListener("wheel", wheel);
   };
 }
 
@@ -357,6 +398,11 @@ export function modal(opts: {
   );
   backdrop.appendChild(box);
   document.body.appendChild(backdrop);
+  addPasswordEyes(box);
+  // Fields a dialog draws later (a form switched in, the vault's item picked):
+  // theirs as soon as they appear. Only this dialog is watched, while it is open.
+  const fieldWatch = new MutationObserver(() => addPasswordEyes(box));
+  fieldWatch.observe(box, { childList: true, subtree: true });
   // Floating panels (a tab's notes) close: they would stay over the dialog.
   document.dispatchEvent(new Event(MODAL_OPENED));
   const returnFocus = document.activeElement as HTMLElement | null;
@@ -374,6 +420,7 @@ export function modal(opts: {
     document.removeEventListener("keydown", onKey, true);
     backdrop.classList.remove("show");
     setTimeout(() => backdrop.remove(), 180);
+    fieldWatch.disconnect();
     opts.onClose?.();
   };
   const onKey = (e: KeyboardEvent) => {
@@ -533,6 +580,58 @@ export function choiceDialog(opts: {
  * master password, the vault, an API key): a password typed so fails as a
  * wrong one, and a user name typed so goes in in capitals. Installed once for
  * the whole page (main.ts); the hint goes right after the box's field. */
+/** A dialog password box the eye button goes with: the last thing in its
+ * labelled field, so the button sits over the box (see .pw-eye). */
+const PASSWORD_FIELD = ".field > input[type=password]:last-child";
+
+/** An eye button in each password box of a dialog: shows what was typed (a
+ * mistyped password is the commonest failed login) and hides it again. Once
+ * per box: with the button after it, the box is no longer its field's last child. */
+function addPasswordEyes(root: ParentNode) {
+  for (const input of root.querySelectorAll<HTMLInputElement>(PASSWORD_FIELD)) {
+    const eye = h("button", { type: "button", class: "pw-eye", tabindex: "-1", title: "비밀번호 보기", "aria-pressed": "false" }, icon("Eye", 15));
+    // The caret stays in the box.
+    eye.addEventListener("mousedown", (e) => e.preventDefault());
+    eye.addEventListener("click", () => {
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      eye.innerHTML = icon(show ? "EyeOff" : "Eye", 15);
+      eye.title = show ? "비밀번호 숨기기" : "비밀번호 보기";
+      eye.setAttribute("aria-pressed", String(show));
+      input.focus();
+    });
+    input.after(eye);
+  }
+}
+
+/** A field whose value stopped a dialog's action: outlined red and focused,
+ * so the fix is where the eye already is (the toast says what is wrong). The
+ * mark goes once the field is changed. */
+/** A row of tab buttons ([role=tab] in a [role=tablist]), or of choices
+ * ([role=radio] in a [role=radiogroup]): ← → move to the next one and
+ * choose it, as tabs and option buttons do. */
+export function tabArrows(list: HTMLElement) {
+  list.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    const tabs = [...list.querySelectorAll<HTMLButtonElement>(":is([role=tab], [role=radio]):not([disabled])")];
+    const at = tabs.indexOf(document.activeElement as HTMLButtonElement);
+    if (at < 0) return;
+    e.preventDefault();
+    const next = tabs[(at + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+    next.click();
+    // On the tab still: choosing one may move the focus to its first field,
+    // which suits a click. (A row drawn anew focuses its chosen tab itself.)
+    if (next.isConnected) next.focus();
+  });
+}
+
+export function flagField(el: HTMLInputElement | HTMLSelectElement | null | undefined) {
+  if (!el) return;
+  el.classList.add("field-error");
+  el.addEventListener("input", () => el.classList.remove("field-error"), { once: true });
+  el.focus();
+}
+
 export function installCapsLockHint() {
   let hint: HTMLElement | null = null;
   const place = (box: HTMLInputElement) => {
@@ -566,6 +665,8 @@ export function promptDialog(opts: {
   title: string;
   label: string;
   value?: string;
+  /** An example in the empty box ("예: show ip interface brief"). */
+  placeholder?: string;
   type?: string;
   confirm?: string;
   icon?: string;
@@ -584,7 +685,7 @@ export function promptDialog(opts: {
       icon: opts.icon ?? "Pencil",
       body: `<form class="form" data-form>
                <label class="field"><span>${esc(opts.label)}</span>
-               <input name="v" type="${opts.type ?? "text"}" value="${esc(opts.value ?? "")}" autocomplete="off" spellcheck="false"/></label>
+               <input name="v" type="${opts.type ?? "text"}" value="${esc(opts.value ?? "")}"${opts.placeholder ? ` placeholder="${esc(opts.placeholder)}"` : ""} autocomplete="off" spellcheck="false"/></label>
                ${opts.extra ?? ""}
              </form>`,
       footer: `<button class="btn" data-close>취소</button>
@@ -656,6 +757,9 @@ export function swallowHeldEnter() {
 export interface MenuItem {
   label: string;
   icon?: string;
+  /** In place of `icon`: an icon of the app's own markup, as it is (a toolbar
+   * button's, in that toolbar's "더 보기" menu). */
+  iconSvg?: string;
   action?: () => void;
   danger?: boolean;
   disabled?: boolean;
@@ -664,6 +768,9 @@ export interface MenuItem {
   userLabel?: boolean;
   /** The hint is such text too (a command): never translated. */
   userHint?: boolean;
+  /** One of a set of choices (a sort order, a quality): marked chosen or not,
+   * with a check or a circle, and told so to a screen reader. */
+  checked?: boolean;
   /** Not an action but a heading over the items after it (a group's name, what
    * an address is): shown plainly, not as a greyed-out item, and skipped by
    * the arrow keys. */
@@ -693,10 +800,12 @@ export function contextMenu(x: number, y: number, items: (MenuItem | "-")[]) {
       );
       continue;
     }
+    const choice = item.checked !== undefined;
+    const ico = item.icon ?? (choice ? (item.checked ? "Check" : "Circle") : undefined);
     const btn = h(
       "button",
-      { class: `ctx-item${item.danger ? " danger" : ""}`, role: "menuitem" },
-      `${item.icon ? icon(item.icon, 15) : '<span class="ico-pad"></span>'}<span${item.userLabel ? " data-i18n-skip" : ""}>${esc(item.label)}</span>${
+      { class: `ctx-item${item.danger ? " danger" : ""}`, role: choice ? "menuitemradio" : "menuitem", ...(choice ? { "aria-checked": String(item.checked) } : {}) },
+      `${item.iconSvg ?? (ico ? icon(ico, 15) : '<span class="ico-pad"></span>')}<span${item.userLabel ? " data-i18n-skip" : ""}>${esc(item.label)}</span>${
         // A word hint ("포트 포워딩") reads better in the UI font than in the
         // monospace one meant for commands and keys.
         // A command stays in the monospace font, Korean names in it or not.
@@ -785,4 +894,23 @@ export function contextMenu(x: number, y: number, items: (MenuItem | "-")[]) {
     window.addEventListener("keydown", dismiss, true);
     window.addEventListener("blur", dismiss);
   });
+}
+
+let filterClearWired = false;
+/** The x that empties a list's filter box (.pane-filter), shown once
+ * something is typed in it: as the input event of typing, so each list
+ * filters again its own way. One listener for all of them. */
+export function filterClear(): string {
+  if (!filterClearWired) {
+    filterClearWired = true;
+    document.addEventListener("click", (e) => {
+      const input = (e.target as Element | null)?.closest?.(".pane-filter .search-clear")?.closest(".pane-filter")?.querySelector("input");
+      if (!input) return;
+      e.preventDefault();
+      input.value = "";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.focus();
+    });
+  }
+  return `<button type="button" class="search-clear" tabindex="-1" title="필터 지우기">${icon("X", 13)}</button>`;
 }

@@ -15,7 +15,7 @@ export async function askGrep(): Promise<string | null> {
     icon: "FileSearch",
     confirm: "터미널에 넣기",
     extra: `<label class="check"><input type="checkbox" name="i" /><span>대소문자 무시 (-i)</span></label>`,
-    validate: (value) => (value ? grepRefused(value) : null),
+    validate: (value) => (value ? grepRefused(value) : "찾을 글자를 입력하세요"),
   });
   const text = res?.value ?? "";
   if (!text || grepRefused(text)) return null;

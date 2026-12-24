@@ -2,6 +2,7 @@ import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
 
 import { api, isTauri, revealInExplorer } from "./api";
+import { copyAddresses } from "./clipboard";
 import { lastConnect } from "./connectLog";
 import { fileServerBadges, fileServers, initFileServers, openFileServer } from "./fileServers";
 import { ftpServer, ftpServerBadge, initFtpServer, openFtpServer } from "./ftpServer";
@@ -23,6 +24,7 @@ import { loadAll, saveLocal, savesSettled, state, subscribe, touchSession } from
 import { isLanguage, LANGUAGES, setLanguage, userText, type Language } from "./i18n";
 import { confirmDialog, contextMenu, elapsedText, errorText, esc, installCapsLockHint, type MenuItem, setPressed, toast } from "./ui";
 import { openVault } from "./vault";
+import { installFastTips } from "./tooltip";
 
 import { clockAt, STATE_TEXT, Workspace, type Layout, type MonitorInfo, type View } from "./workspace";
 import { checkForUpdate, installUpdate, loadVersion, onUpdateChange, startAutoUpdate, updateBadge } from "./updates";
@@ -40,12 +42,27 @@ const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySe
 // ---- static icons ----------------------------------------------------------------
 $("#btn-sidebar").innerHTML = icon("PanelLeft", 18);
 $(".quick-go").innerHTML = icon("CornerDownLeft", 16);
-$("#btn-vault").innerHTML = icon("KeyRound", 18);
-$("#btn-server").innerHTML = icon("Server", 18);
-$("#btn-tools").innerHTML = icon("Network", 18);
+// The top-right buttons: their name beside the icon when the window is wide
+// enough (.top-cap, see styles.css), the icon and its tooltip otherwise.
+const topButton = (sel: string, ico: string, caption: string) => ($(sel).innerHTML = `${icon(ico, 18)}<span class="top-cap">${caption}</span>`);
+topButton("#btn-vault", "KeyRound", "보관함");
+topButton("#btn-server", "Server", "파일 서버");
+topButton("#btn-tools", "Network", "도구");
 $("#btn-lock").innerHTML = icon("LockKeyhole", 18);
-$("#btn-settings").innerHTML = icon("Settings", 18);
-$("#btn-help").innerHTML = icon("CircleHelp", 18);
+topButton("#btn-settings", "Settings", "설정");
+topButton("#btn-help", "CircleHelp", "사용법");
+// Their tooltips with the key each action has now: written into index.html
+// they went stale once a key was changed in the shortcut editor.
+const KEY_TITLES: [string, string, string][] = [
+  ["#btn-sidebar", "사이드바 접기/펴기", "app.toggleSidebar"],
+  ["#btn-vault", "자격 증명 보관함", "app.vault"],
+  ["#btn-settings", "설정", "app.settings"],
+  ["#btn-help", "사용법", "app.help"],
+  ["#btn-lock", "지금 잠그기", "app.lock"],
+];
+const keyTitles = () => KEY_TITLES.forEach(([sel, label, id]) => ($(sel).title = withKey(label, id)));
+keyTitles();
+subscribe("settings", keyTitles);
 $("#btn-help").addEventListener("click", () => openHelp());
 $("#btn-broadcast").innerHTML = `${icon("Radio", 16)}<span>동시 입력</span>`;
 const LAYOUT_ICONS: Record<Layout, string> = { single: "Square", cols: "Columns2", rows: "Rows2", grid: "LayoutGrid" };
@@ -201,11 +218,28 @@ function open(s: Session) {
 }
 
 /** `beforeConnect`: run when the session is saved to connect, before its tab opens. */
-async function edit(existing: Session | null, defaults: Partial<Session> = {}, beforeConnect?: () => void) {
-  const res = await editSession(existing, defaults);
+async function edit(existing: Session | null, defaults: Partial<Session> = {}, beforeConnect?: () => void, focus?: string) {
+  const res = await editSession(existing, defaults, focus);
+  if (existing && res && !res.connect) offerReconnect(existing, res.session);
   if (!res?.connect) return;
   beforeConnect?.();
   open(res.session);
+}
+
+/** Saved with changed connection settings while tabs of the session are
+ * connected: those still run on the old ones (a serial line's speed, the
+ * host) until they reconnect, which is offered, not done. */
+function offerReconnect(before: Session, after: Session) {
+  const key = (s: Session) => JSON.stringify([s.protocol, s.host, s.port, s.username, s.credentialId, s.options]);
+  if (key(before) === key(after)) return;
+  const live = ws.tabs.filter((t) => t.session.id === after.id && t.view.state === "connected" && t.view.reconnect);
+  if (!live.length) return;
+  toast(
+    live.length > 1 ? `저장했습니다. 열려 있는 탭 ${live.length}개는 다시 연결해야 바뀐 설정이 적용됩니다` : "저장했습니다. 열려 있는 탭은 다시 연결해야 바뀐 설정이 적용됩니다",
+    "info",
+    10000,
+    { label: "다시 연결", run: () => live.forEach((t) => ws.tabs.includes(t) && void t.view.reconnect?.()) },
+  );
 }
 
 // ---- sidebar & home ----------------------------------------------------------------
@@ -225,6 +259,7 @@ setNewSessionHandler((defaults, beforeConnect) => void edit(null, defaults, befo
 setSessionOpener(open);
 // Any password box (logins, the master password, the vault): Caps Lock on is said under it.
 installCapsLockHint();
+installFastTips();
 // An address's open tab (the most live of them), to go to from the address
 // menus of the Syslog window and the network tools.
 setDeviceTabFinder((ip) => {
@@ -365,8 +400,15 @@ function rememberQuick(proto: string, typed: string) {
   renderQuickHistory();
 }
 renderQuickHistory();
-const quickPlaceholder = () =>
-  (quickTarget.placeholder = quickProto.value === "serial" ? "빠른 연결  ·  COM3 또는 COM3:115200" : "빠른 연결  ·  예: root@192.168.0.10:22");
+// The placeholder is cut short in the narrow box: the whole of what it
+// takes (a saved session's name too) is in its tooltip.
+const quickPlaceholder = () => {
+  const serial = quickProto.value === "serial";
+  quickTarget.placeholder = serial ? "빠른 연결  ·  COM3 또는 COM3:115200" : "빠른 연결  ·  예: root@192.168.0.10:22";
+  quickTarget.title = serial
+    ? "COM 포트(예: COM3, 속도까지 COM3:115200)를 입력하고 Enter를 누르면 바로 연결합니다. 최근에 입력한 포트는 ↓ 키로 고릅니다"
+    : "주소(user@host:포트) 또는 저장한 세션 이름을 입력하고 Enter를 누르면 바로 연결합니다. 최근에 입력한 주소는 ↓ 키로 고릅니다";
+};
 quickPlaceholder();
 quickProto.addEventListener("change", () => {
   quickPlaceholder();
@@ -392,6 +434,21 @@ function openQuickSerial(text: string) {
 
 $("#quick").addEventListener("submit", (e) => {
   e.preventDefault();
+  const typed = quickTarget.value.trim();
+  if (!typed) return void toast(quickProto.value === "serial" ? "연결할 COM 포트를 입력하세요 (예: COM3)" : "연결할 주소를 입력하세요 (예: root@192.168.0.10:22)", "info");
+  // A saved session's name ("PJTCAP"), not an address: that session, as the
+  // session list opens it (its own protocol, port and login), not an SSH
+  // login to a host of that name. Not for what reads as an address (a "@",
+  // a port or scheme, an IPv4), which stays the picked protocol's.
+  if (!/[@:]/.test(typed) && !/^\d+(\.\d+){3}$/.test(typed)) {
+    const low = typed.toLowerCase();
+    const saved = state.sessions.filter((x) => x.name.trim().toLowerCase() === low);
+    if (saved.length === 1) {
+      open(saved[0]);
+      quickTarget.value = "";
+      return;
+    }
+  }
   // A pasted URL's scheme ("telnet://10.0.0.1") says the protocol: the
   // picker follows it, so this and the next quick connection use it.
   const named = schemeProtocol(quickTarget.value);
@@ -405,6 +462,21 @@ $("#quick").addEventListener("submit", (e) => {
   if (named && named !== quickProto.value && parseTarget(quickTarget.value) && [...quickProto.options].some((o) => o.value === named)) {
     quickProto.value = named;
     quickProto.dispatchEvent(new Event("change"));
+  }
+  // No scheme, and the port another protocol's own (":3389" typed with SSH
+  // picked): that one, said (an SSH login to a remote desktop port fails
+  // with nothing to tell why). The picked one's port, or one of no protocol
+  // here (2222), stays as picked; 22 and 21 go to the first that has them.
+  const port = !named && quickProto.value !== "serial" ? parseTarget(quickTarget.value)?.port : null;
+  if (port && port !== PROTOCOLS[quickProto.value as Protocol].port) {
+    const by = [...quickProto.options]
+      .map((o) => o.value as Protocol)
+      .find((v) => v !== "serial" && (PROTOCOLS[v].port === port || (v === "vnc" && port > 5900 && port < 5910)));
+    if (by && by !== quickProto.value) {
+      quickProto.value = by;
+      quickProto.dispatchEvent(new Event("change"));
+      toast(`${PROTOCOLS[by].label}(으)로 연결합니다 (포트 ${port})`, "info", 4000);
+    }
   }
   const protocol = quickProto.value as Protocol;
   if (protocol === "serial") return void openQuickSerial(quickTarget.value);
@@ -447,8 +519,10 @@ $("#btn-broadcast").addEventListener("click", () => {
     !ws.broadcast
       ? "동시 입력을 껐습니다"
       : n > 1
-        ? `동시 입력을 켰습니다. 연결된 터미널 ${n}개 중 같은 종류의 줄(셸, 로그인 질문 등)에 있는 탭에 같은 입력이 전달됩니다(탭에 표시).`
-        : "동시 입력을 켰습니다. 지금은 연결된 터미널이 하나라서 전달할 곳이 없습니다. 터미널을 더 열면 함께 입력됩니다.",
+        ? `동시 입력을 켰습니다. 연결된 터미널 ${n}개 중 같은 단계(셸 프롬프트, 로그인 질문 등)에 있는 탭에 같은 입력이 들어갑니다. 받는 탭은 이름 앞에 동시 입력 표시가 붙고, 탭을 오른쪽 클릭해 뺄 수 있습니다.`
+        : n === 1
+          ? "동시 입력을 켰습니다. 지금은 연결된 터미널이 하나라서 전달할 곳이 없습니다. 터미널을 더 열면 함께 입력됩니다."
+          : "동시 입력을 켰습니다. 지금은 연결된 터미널이 없습니다. 터미널을 두 개 이상 열면 함께 입력됩니다.",
     ws.broadcast ? "warn" : "info",
     5000,
   );
@@ -500,17 +574,23 @@ function renderStatus() {
   const p = PROTOCOLS[st.protocol];
   setStatus(bar, `<div class="sb-left">
       <span class="sb-dot ${st.state}"></span>
-      <b style="color:${p.color}">${p.label}</b><span data-i18n-skip>${esc(st.endpoint)}</span>
-      <span class="muted">${STATE_TEXT[st.state]}</span>
+      <b style="color:${p.color}">${p.label}</b><button class="sb-tabs" data-endpoint title="클릭하면 주소를 복사합니다"><span data-i18n-skip>${esc(st.endpoint)}</span></button>
+      <span class="muted">${st.stateText ?? STATE_TEXT[st.state]}</span>
       ${
         // How long it has been connected (a device's idle timeout, a work window), to the minute.
-        st.state === "connected" && tab.connectedAt
+        st.state === "connected" && tab.connectedAt && !st.stateText
           ? `<span class="muted sb-since" title="${esc(`${clockAt(tab.connectedAt)}부터 연결됨`)}">${elapsedText(Date.now() - tab.connectedAt)}</span>`
           : ""
       }
-      ${st.detail ? `<span class="muted">${esc(st.detail)}</span>` : ""}
+      ${
+        !st.detail
+          ? ""
+          : st.detailEdit
+            ? `<button class="sb-tabs sb-detail" data-edit-detail${st.detailTip ? ` title="${esc(st.detailTip)}"` : ""}>${esc(st.detail)}</button>`
+            : `<span class="muted"${st.detailTip ? ` title="${esc(st.detailTip)}"` : ""}>${esc(st.detail)}</span>`
+      }
       ${st.logPath ? `<button class="sb-log" title="${esc(userText(st.logPath))}">${icon("ScrollText", 13)}로그 기록 중</button>` : ""}
-      ${st.device ? `<span class="sb-device" title="자동으로 인식한 장비">${icon("Server", 13)}<span data-i18n-skip>${esc(st.device)}</span></span>` : ""}
+      ${st.device ? `<span class="sb-device" title="${esc(`자동으로 인식한 장비: ${userText(st.device)}`)}">${icon("Server", 13)}<span data-i18n-skip>${esc(st.device)}</span></span>` : ""}
       ${monitorChip(st.monitor)}
     </div><div class="sb-right">${right}</div>`);
 }
@@ -540,6 +620,25 @@ $("#statusbar").addEventListener("click", (e) => {
   } else if (target.closest("[data-monitor]")) tab?.view.monitorAction?.();
   // The tab count opens the command palette, which lists the open tabs.
   else if (target.closest("[data-tabs]")) GLOBAL_ACTIONS["app.commandPalette"]();
+  // The address shown, copied as the tab menu's "주소 복사" copies it.
+  else if (target.closest("[data-endpoint]")) {
+    if (tab) void copyAddresses([tab.session]);
+  }
+  // A serial line's settings: changed in the session editor (a quick
+  // connection's in the one that saves it as a session, as the tab menu has it).
+  else if (target.closest("[data-edit-detail]")) {
+    const saved = tab && state.sessions.find((s) => s.id === tab.session.id);
+    if (saved && tab)
+      void editSession(saved, {}, "opt.baud").then((res) => {
+        if (!res) return;
+        // "저장 후 연결": this tab again, on the new settings (it holds the
+        // COM port, which a second tab could not open).
+        if (res.connect) void (ws.tabs.includes(tab) && tab.view.reconnect?.());
+        else offerReconnect(saved, res.session);
+      });
+    else if (tab) ws.saveAsHandler?.({ ...tab.session, name: tab.label || tab.session.name });
+  }
+  else if (target.closest("[data-check-update]")) void checkForUpdate(true);
   else if (target.closest("[data-update]")) installUpdate(ws.tabs.filter((t) => t.view.state === "connected").length);
   else if (target.closest("[data-alerts]")) alertsMenu(target.closest<HTMLElement>("[data-alerts]")!);
 });
@@ -676,6 +775,20 @@ const GLOBAL_ACTIONS: Record<string, () => void | boolean> = {
       closed: ws.recentlyClosed(),
       reopen: (s) => ws.reopenClosed(s),
       newSession: (defaults) => void edit(null, defaults),
+      searchSettings: (q) => openSettings(undefined, q),
+      connectNow: (d) => {
+        const protocol = d.protocol ?? "ssh";
+        const s: Session = {
+          ...newSession(protocol),
+          id: `quick-${crypto.randomUUID()}`,
+          host: d.host ?? "",
+          port: d.port ?? PROTOCOLS[protocol].port,
+          username: d.username ?? "",
+        };
+        s.name = endpoint(s);
+        open(s);
+        rememberQuick(protocol, formatTarget({ username: s.username, host: s.host, port: d.port ?? null }));
+      },
       netTools: (host) => openNetworkTools(host),
       subnetTools: (ip, prefix, tool) => openNetworkTools(ip, tool, prefix),
       snippets: (() => {
@@ -700,6 +813,7 @@ const GLOBAL_ACTIONS: Record<string, () => void | boolean> = {
   "app.vault": () => void openVault(),
   "app.clipboardHistory": () => void import("./clipHistory").then((m) => m.openClipboardHistory()),
   "app.tunnels": () => openTunnelManager(),
+  "app.snippets": () => void import("./snippets").then((m) => m.openSnippetManager()),
   "app.netTools": () => openNetworkTools(),
   "app.subnet": () => openNetworkTools("", "subnet"),
   // A list of devices copied from a mail, a sheet or a ticket: its hosts
@@ -707,7 +821,8 @@ const GLOBAL_ACTIONS: Record<string, () => void | boolean> = {
   "app.watchClipboard": () =>
     void Promise.all([import("./clipboard").then((c) => c.readClipboard()), import("./ipLinks"), import("./nettools")]).then(([text, { hostAddresses }, { openMultiWatch }]) => {
       const ips = hostAddresses(text);
-      if (!ips.length) return void toast("클립보드에 IPv4 주소가 없습니다", "info", 3000);
+      // What to do next, not only what is missing.
+      if (!ips.length) return void toast("클립보드에 IPv4 주소가 없습니다. 장비 주소 목록(메일·엑셀 표 등)을 복사한 뒤 다시 실행하세요", "info", 6000);
       openMultiWatch(ips.map((ip) => ({ name: ip, host: ip })));
     }, (err) => void toast(errorText(err), "error")),
   "app.compare": () => void import("./diffView").then((m) => m.openDiffFromMenu()),
@@ -757,6 +872,7 @@ const GLOBAL_ACTIONS: Record<string, () => void | boolean> = {
   "layout.grid": () => ws.setLayout("grid"),
   "broadcast.toggle": () => $("#btn-broadcast").click(),
 };
+ws.onNewTab = () => void GLOBAL_ACTIONS["app.commandPalette"]();
 window.addEventListener("keydown", (e) => {
   // The command palette is open: it handles its own keys (capture phase).
   if (document.querySelector(".modal-backdrop") || document.querySelector(".cmdk-backdrop") || appLock.locked) return;

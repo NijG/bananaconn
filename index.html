@@ -8,7 +8,7 @@
   <body>
     <div id="app">
       <header id="topbar" data-tauri-drag-region>
-        <button class="icon-btn" id="btn-sidebar" title="사이드바 접기/펴기 (Ctrl+Shift+B)"></button>
+        <button class="icon-btn" id="btn-sidebar"></button>
         <div class="brand" data-tauri-drag-region><span class="brand-mark" data-tauri-drag-region><img src="./src/assets/app-icon-24.png" srcset="./src/assets/app-icon-24.png 1x, ./src/assets/app-icon-48.png 2x" width="24" height="24" alt="" draggable="false" data-tauri-drag-region /></span><b class="brand-name" data-tauri-drag-region><span class="brand-y">Banana</span><span class="brand-c">Conn</span><span class="brand-x">.</span></b></div>
         <form id="quick" autocomplete="off">
           <select id="quick-proto" title="프로토콜">
@@ -32,14 +32,14 @@
             <button data-layout="rows" title="상하 2분할"></button>
             <button data-layout="grid" title="4분할"></button>
           </div>
-          <button class="tool-toggle" id="btn-broadcast" title="같은 종류의 줄에 있는 다른 터미널에도 같은 입력 보내기"></button>
+          <button class="tool-toggle" id="btn-broadcast" title="켜면 지금 탭에 입력하는 내용이 연결된 다른 터미널 탭에도 함께 들어갑니다 (셸 프롬프트·로그인 질문처럼 같은 단계에 있는 탭에만). 탭을 오른쪽 클릭해 &quot;동시 입력에서 빼기&quot;로 뺄 수 있습니다"></button>
           <span class="top-sep"></span>
-          <button class="icon-btn" id="btn-lock" title="지금 잠그기" hidden></button>
+          <button class="icon-btn" id="btn-lock" hidden></button>
           <button class="icon-btn" id="btn-tools" title="도구 (SSH 터널, 네트워크 도구)"></button>
           <button class="icon-btn" id="btn-server" title="파일 서버 (FTP · TFTP · HTTP로 이 PC의 폴더 공유)"></button>
-          <button class="icon-btn" id="btn-vault" title="자격 증명 보관함"></button>
-          <button class="icon-btn" id="btn-help" title="사용법 (F1)"></button>
-          <button class="icon-btn" id="btn-settings" title="설정"></button>
+          <button class="icon-btn" id="btn-vault"></button>
+          <button class="icon-btn" id="btn-help"></button>
+          <button class="icon-btn" id="btn-settings"></button>
         </div>
         <div class="win-controls" hidden>
           <button data-win="min" title="최소화"></button>

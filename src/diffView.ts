@@ -169,7 +169,7 @@ export function openDiff(left?: DiffSide, right?: DiffSide) {
     `<div class="field diff-side">
        <div class="diff-side-head"><label for="${id(key)}">${labels[key]}</label><b class="diff-src" data-src="${key}" data-i18n-skip></b>
          <button type="button" class="btn btn-sm" data-file="${key}" title="텍스트 파일 불러오기 (설정 백업 등)">${icon("FolderOpen", 13)}파일…</button></div>
-       <textarea id="${id(key)}" name="${key}" rows="9" spellcheck="false" class="mono" data-i18n-skip></textarea>
+       <textarea id="${id(key)}" name="${key}" rows="9" spellcheck="false" class="mono" placeholder="붙여 넣거나(Ctrl+V) 위의 &quot;파일…&quot; 버튼으로 불러오세요"></textarea>
      </div>`;
   const m = modal({
     title: "출력 비교",
@@ -236,7 +236,13 @@ export function openDiff(left?: DiffSide, right?: DiffSide) {
       copy.hidden = false;
     }
   };
-  m.root.querySelector("[data-run]")!.addEventListener("click", run);
+  // Nothing on either side: said, not "두 내용이 같습니다" (one side empty is
+  // a comparison: a command that printed nothing the other time).
+  m.root.querySelector("[data-run]")!.addEventListener("click", () => {
+    if (area.left.value.trim() || area.right.value.trim()) return run();
+    toast("비교할 두 내용을 양쪽 칸에 넣으세요", "info");
+    area.left.focus();
+  });
   m.root.querySelector("[data-ws]")!.addEventListener("change", () => !result.hidden && run());
   m.root.querySelector("[data-swap]")!.addEventListener("click", () => {
     [area.left.value, area.right.value] = [area.right.value, area.left.value];

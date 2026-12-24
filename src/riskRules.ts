@@ -194,6 +194,13 @@ function lineRule(lines: string[], rules: Compiled): RiskRule | null {
   return (rules.find((r) => r.rule.action === "block" && matches(r)) ?? rules.find(matches))?.rule ?? null;
 }
 
+/** The rule of `rules` (Settings' list being edited, unsaved) one command
+ * line hits, as a snippet sending it would be checked: Settings' "try a
+ * command" box. */
+export function testRiskRules(line: string, rules: RiskRule[]): RiskRule | null {
+  return line.trim() ? lineRule([line.trim()], rules.map((rule) => ({ rule, re: compile(rule) }))) : null;
+}
+
 /** The risky lines of what a snippet or macro sends; a block rule outranks a
  * warning. */
 export function findRisks(text: string): RiskHit[] {

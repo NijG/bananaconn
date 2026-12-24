@@ -45,6 +45,7 @@ import { matchLines, type LineMatch, type OutputLine } from "../lineFilter";
 import { clockText, LineTimes } from "../lineTimes";
 import { splitTable, type CellLine, codeBlock } from "../tableCopy";
 import { notesButton } from "../sessionNotes";
+import { editSessionButton } from "./editAfterFail";
 import { savedSessionItems } from "../nettools";
 import { openSyslog, SEVERITY, syslogSender } from "../syslog";
 import { icon } from "../icons";
@@ -63,7 +64,7 @@ import type { AiHost, AiPanel } from "../ai/panel";
 const aiModule = () => import("../ai/panel");
 import { hasRemoteCommands, PROMPT_END, setRemoteCommands } from "../cmdLine";
 import { deviceCommands, deviceTitle, type DeviceInfo } from "../deviceCommands";
-import { backendLogOptions, LOG_TOKENS, logConfig, previewPath, type LogConfig } from "../logOptions";
+import { backendLogOptions, logConfig, logTokens, previewPath, type LogConfig } from "../logOptions";
 import { GatewayLink } from "../tunnels";
 import { forgetHostKey } from "../hostKeys";
 import { afterExit, asksAtEnd, asksLogin, loginFailure, loginThrough, plainLines, SECRET_WORD, unusableKey, USER_WORD } from "../sshLogin";
@@ -100,7 +101,7 @@ function hasBytes(hay: Uint8Array, needle: Uint8Array): boolean {
 }
 
 import { beep, canOsNotify, confirmDialog, contextMenu, ensureNotifyPermission, errorText, esc, h, isScreenLocked, modal, osNotify, promptDialog, requestAttention, sheetCell, timestamp, toast, setPressed, type MenuItem } from "../ui";
-import type { BroadcastInput, EditKey, InputKind, MonitorInfo, StatusInfo, Tab, View, ViewState, Workspace } from "../workspace";
+import { STATE_TEXT, type BroadcastInput, type EditKey, type InputKind, type MonitorInfo, type StatusInfo, type Tab, type View, type ViewState, type Workspace } from "../workspace";
 
 /** An output line that asks for a login or a secret ("Password:", "Username:",
  * "Enter passphrase", "암호:", a one-time code): trigger rules never auto-answer
@@ -473,6 +474,21 @@ function setMonitorInfo(m: SharedMonitor, info: MonitorInfo | null) {
   // all tabs live in one workspace, so one redraw covers them; samples for
   // tabs in the background cost nothing.
   [...m.views].find((v) => v.shown())?.monitorChanged();
+  // No device to come from this answer: the places kept for one are given up.
+  if (info && info.kind !== "starting" && !(info.kind === "stats" && m.device)) m.views.forEach((v) => v.devicePendingEnd());
+}
+
+/** "9600 8N1", with the flow control when there is one ("· RTS/CTS"). */
+function serialText(l: ReturnType<typeof serialSettings>): string {
+  const flow = l.flow === "hardware" ? " · RTS/CTS" : l.flow === "software" ? " · XON/XOFF" : "";
+  return `${l.baud} ${l.dataBits}${l.parity[0].toUpperCase()}${l.stopBits}${flow}`;
+}
+
+/** A device seen before on this session (its kind saved), which the monitor
+ * will read again: the toolbar keeps the device button's place from the start
+ * (invisible), so the buttons do not move a moment after connecting. */
+function devicePending(s: Session): boolean {
+  return (s.protocol === "ssh" || s.protocol === "telnet") && !!s.options.osKind && state.settings.remoteMonitor && !s.options.jumpHost && !s.options.gateway;
 }
 
 function failedMonitor(msg: string): MonitorInfo {
@@ -515,7 +531,17 @@ function showTopProcesses(id: string, title: string) {
     try {
       const sections = await api.monitorTop(id);
       view.innerHTML = sections
-        .map((s) => `<section><h3>${esc(s.title)}</h3><pre data-i18n-skip>${s.lines.map((l) => (header(l) ? `<b>${esc(l)}</b>` : esc(l))).join("\n")}</pre></section>`)
+        .map((s) => {
+          // File systems (df, bdf): one nearly full is marked, by the first "NN%"
+          // on its line (Use%, %Used): the line this window is opened for.
+          const disk = s.lines.some((l) => /^Filesystem\b/.test(l));
+          const line = (l: string) => {
+            if (header(l)) return `<b>${esc(l)}</b>`;
+            const used = disk ? Number(/(?:^|\s)(\d{1,3})%(?:\s|$)/.exec(l)?.[1] ?? -1) : -1;
+            return used >= 90 ? `<span class="top-full">${esc(l)}</span>` : used >= 80 ? `<span class="top-high">${esc(l)}</span>` : esc(l);
+          };
+          return `<section><h3>${esc(s.title)}</h3><pre data-i18n-skip>${s.lines.map(line).join("\n")}</pre></section>`;
+        })
         .join("");
     } catch (err) {
       view.innerHTML = `<p class="top-error">${esc(errorText(err))}</p>`;
@@ -680,13 +706,13 @@ export class TerminalView implements View {
          <span class="view-endpoint" data-i18n-skip>${esc(endpoint(session))}</span>
          <span class="view-state" data-state></span>
          <div class="view-actions">
-           <button class="tool" data-act="find" title="${esc(withKey("터미널에서 찾기", "term.find"))}">${icon("Search", 15)}</button>
-           <button class="tool" data-act="log" title="로그 기록 켜기/끄기" aria-pressed="false">${icon("ScrollText", 15)}<span>로그</span></button>
-           <button class="tool" data-act="save" title="출력 내용을 파일로 저장">${icon("Save", 15)}</button>
-           <button class="tool" data-act="clear" title="화면 지우기">${icon("Eraser", 15)}</button>
+           <button class="tool" data-act="find" title="${esc(withKey("터미널에서 찾기", "term.find"))}">${icon("Search", 15)}<span class="minor">검색</span></button>
+           <button class="tool" data-act="log" title="로그 기록 시작 (이 탭의 출력을 파일에 계속 저장)" aria-pressed="false">${icon("ScrollText", 15)}<span>로그</span></button>
+           <button class="tool" data-act="save" title="출력 내용을 파일로 저장">${icon("Save", 15)}<span class="minor">저장</span></button>
+           <button class="tool" data-act="clear" title="화면 지우기">${icon("Eraser", 15)}<span class="minor">지우기</span></button>
            <span class="tool-sep"></span>
-           <button class="tool" data-act="zoomout" title="글자 작게">${icon("ZoomOut", 15)}</button>
-           <button class="tool" data-act="zoomin" title="글자 크게">${icon("ZoomIn", 15)}</button>
+           <button class="tool" data-act="zoomout" title="${esc(withKey("글자 작게", "term.zoomOut"))}">${icon("ZoomOut", 15)}</button>
+           <button class="tool" data-act="zoomin" title="${esc(withKey("글자 크게", "term.zoomIn"))}">${icon("ZoomIn", 15)}</button>
            ${
              session.protocol === "ssh"
                ? `<span class="tool-sep"></span><button class="tool" data-act="sftp" title="같은 서버의 파일 브라우저 열기">${icon("FolderLock", 15)}<span>SFTP</span></button>`
@@ -696,14 +722,14 @@ export class TerminalView implements View {
            }
            <button class="tool" data-act="snippet" title="명령 스니펫·매크로 보내기">${icon("ClipboardType", 15)}<span>스니펫</span></button>
            <button class="tool" data-act="ai" title="AI: 명령 만들기·출력 설명·대화·파일 분석">${icon("Sparkles", 15)}<span>AI</span></button>
-           <button class="tool device-tool" data-act="device" title="자동으로 인식한 장비: 자주 쓰는 명령, 설정 백업, 상위 프로세스" hidden>${icon("Server", 15)}<span data-device-label data-i18n-skip></span></button>
+           <button class="tool device-tool${devicePending(session) ? " pending" : ""}" data-act="device" title="자동으로 인식한 장비: 자주 쓰는 명령, 설정 백업, 상위 프로세스"${devicePending(session) ? "" : " hidden"}>${icon("Server", 15)}<span data-device-label data-i18n-skip></span></button>
            <button class="tool" data-act="keys" title="Delete·Home·End 키를 보내는 방식 (네트워크 장비는 Ctrl-D·Ctrl-A·Ctrl-E)">${icon("Keyboard", 15)}<span data-keys-label></span></button>
-           <button class="tool" data-act="sendfile" title="텍스트 파일 보내기 (설정 파일을 붙여넣듯이)">${icon("FileText", 15)}</button>
+           <button class="tool" data-act="sendfile" title="텍스트 파일 보내기 (설정 파일을 붙여넣듯이)">${icon("FileText", 15)}<span class="minor">파일 보내기</span></button>
            ${session.protocol === "serial" ? `<button class="tool" data-act="break" title="Break 신호 보내기 (장비 ROMMON 진입 등)">${icon("Zap", 15)}<span>Break</span></button>` : ""}
            ${session.protocol === "telnet" ? `<button class="tool" data-act="break" title="Break 보내기 (텔넷 Break 명령: 콘솔 서버가 장비 포트에 Break 신호로 전달, ROMMON 진입 등)">${icon("Zap", 15)}<span>Break</span></button>` : ""}
-           <button class="tool" data-act="record" title="매크로 기록 시작/끝">${icon("Circle", 15)}<span>기록</span></button>
-           <button class="tool" data-act="notify" title="작업 완료 알림: 출력이 멈추면(명령이 끝나면) 알립니다. 다른 탭을 보고 있을 때만 알림이 옵니다" aria-pressed="false">${icon("Bell", 15)}</button>
-           <button class="tool" data-act="reconnect" title="다시 연결">${icon("RotateCw", 15)}</button>
+           <button class="tool" data-act="record" title="매크로 기록 시작 (입력하는 키를 저장해 나중에 다시 보냄)">${icon("Circle", 15)}<span>기록</span></button>
+           <button class="tool" data-act="notify" title="작업 완료 알림: 출력이 멈추면(명령이 끝나면) 알립니다. 다른 탭을 보고 있을 때만 알림이 옵니다" aria-pressed="false">${icon("Bell", 15)}<span class="minor">완료 알림</span></button>
+           <button class="tool" data-act="reconnect" title="다시 연결">${icon("RotateCw", 15)}<span class="minor">다시 연결</span></button>
          </div>
        </div>
        <div class="find-bar" hidden>
@@ -1006,7 +1032,12 @@ export class TerminalView implements View {
     );
     this.host.addEventListener("contextmenu", (e) => {
       e.preventDefault();
-      if (state.settings.rightClickPaste) return void this.paste();
+      // Shift+right-click: the menu all the same (its copy, ping, time and
+      // number readings are otherwise out of reach with right-click paste).
+      if (state.settings.rightClickPaste && !e.shiftKey) {
+        rightClickPasteHint();
+        return void this.paste();
+      }
       // Right-click paste is off: the app's own menu (not the WebView's, which
       // xterm's input box under the pointer would otherwise bring up).
       const run = (f: () => unknown) => () => {
@@ -1180,11 +1211,19 @@ export class TerminalView implements View {
   }
 
   status(): StatusInfo {
+    const size = `${this.term.cols}×${this.term.rows}`;
+    const line = this.serialLine;
     return {
       protocol: this.session.protocol,
       endpoint: endpoint(this.session),
       state: this.state,
-      detail: `${this.term.cols}×${this.term.rows}`,
+      // A serial line's settings as the port was opened with them ("9600 8N1"):
+      // the first thing to check when the console shows garbage.
+      detail: line ? `${serialText(line)} · ${size}` : size,
+      detailTip: line
+        ? `통신 속도·데이터 비트·패리티·정지 비트, 터미널 크기 ${this.term.cols}×${this.term.rows} · 누르면 세션 편집에서 바꿀 수 있습니다`
+        : `터미널 크기: 한 줄 ${this.term.cols}글자 × ${this.term.rows}줄`,
+      detailEdit: !!line,
       logPath: this.logPath,
       monitor: this.monitor,
       device: this.device ? `${deviceTitle(this.device)}${this.device.name ? ` · ${userText(this.device.name)}` : ""}` : undefined,
@@ -1195,6 +1234,8 @@ export class TerminalView implements View {
 
   /** The shared monitor connection this tab shows (see SharedMonitor). */
   private shared: SharedMonitor | null = null;
+  /** The serial settings the port was last opened with (null: not serial, or not opened yet). */
+  private serialLine: ReturnType<typeof serialSettings> | null = null;
   /** A reason shown without any connection (jump host, gateway). */
   private localMonitor: MonitorInfo | null = null;
 
@@ -1203,6 +1244,16 @@ export class TerminalView implements View {
   }
 
   /** The shared monitor changed: redraw the status bar. */
+  /** The device button's place was kept for a device seen before (no shift
+   * of the toolbar under the pointer when it comes): it goes when the monitor
+   * will not tell this time (no login, an error, no device in its answer). */
+  devicePendingEnd() {
+    const button = this.el.querySelector<HTMLElement>('[data-act="device"].pending');
+    if (!button) return;
+    button.classList.remove("pending");
+    button.hidden = true;
+  }
+
   monitorChanged() {
     if (!this.disposed) this.ws.changed();
   }
@@ -1245,6 +1296,7 @@ export class TerminalView implements View {
     }
     const button = this.el.querySelector<HTMLElement>('[data-act="device"]')!;
     button.hidden = false;
+    button.classList.remove("pending");
     button.querySelector("[data-device-label]")!.textContent = d.network ? deviceTitle(d) : d.name || deviceTitle(d);
     // The name is the device's own (its prompt): kept as written in the translated tooltip.
     button.title = `${deviceTitle(d)}${d.name ? ` · ${userText(d.name)}` : ""} — 자주 쓰는 명령, ${d.backup ? "설정 백업, " : ""}상위 프로세스`;
@@ -1801,6 +1853,7 @@ export class TerminalView implements View {
   private leaveMonitor() {
     const m = this.shared;
     this.shared = null;
+    this.devicePendingEnd();
     if (!m) return;
     m.views.delete(this);
     if (m.views.size) return syncPause(m);
@@ -3162,6 +3215,16 @@ export class TerminalView implements View {
       icon: "Repeat",
       confirm: "시작",
       value: last.command,
+      placeholder: "예: show ip interface brief, df -h",
+      // Said with the dialog still open and the command kept (an empty one
+      // closed it without a word before).
+      validate: (v) => {
+        const c = v.trim();
+        if (!c) return "반복할 명령을 입력하세요";
+        if (/[\x00-\x1f\x7f]/.test(c)) return "한 줄 명령만 반복할 수 있습니다";
+        const hits = findRisks(`${c}\r`);
+        return hits.length ? `위험 명령 규칙에 걸리는 명령은 반복할 수 없습니다 (${hits[0].rule.note})` : null;
+      },
       extra: `<div class="grid-2">
           <label class="field"><span>간격(초)</span><input name="every" type="number" min="1" max="3600" value="${last.every}"/></label>
           <label class="field"><span>횟수</span><input name="count" type="number" min="1" max="1000" value="${last.count}"/></label>
@@ -3170,10 +3233,6 @@ export class TerminalView implements View {
     });
     if (!res) return;
     const command = res.value.trim();
-    if (!command) return;
-    if (/[\x00-\x1f\x7f]/.test(command)) return void toast("한 줄 명령만 반복할 수 있습니다", "warn");
-    const hits = findRisks(`${command}\r`);
-    if (hits.length) return void toast(`위험 명령 규칙에 걸리는 명령은 반복할 수 없습니다 (${hits[0].rule.note})`, "warn", 6000);
     const num = (name: string, min: number, max: number, fallback: number) =>
       Math.min(max, Math.max(min, Math.trunc(Number(res.form.querySelector<HTMLInputElement>(`[name=${name}]`)!.value)) || fallback));
     const every = num("every", 1, 3600, 5);
@@ -3275,6 +3334,13 @@ export class TerminalView implements View {
     box.querySelector<HTMLElement>(".pp-bar i")!.style.width = `${(100 * r.sent) / r.total}%`;
   }
 
+  /** The log button: pressed while logging, and its tooltip says which. */
+  private syncLogButton() {
+    const btn = this.el.querySelector<HTMLElement>('.view-actions [data-act="log"]');
+    setPressed(btn, !!this.logPath);
+    if (btn) btn.title = this.logPath ? "로그 기록 중 · 누르면 기록을 멈춥니다" : "로그 기록 시작 (이 탭의 출력을 파일에 계속 저장)";
+  }
+
   /** Start recording typed input as a macro, or stop and save it. */
   private async toggleRecording() {
     const btn = this.el.querySelector<HTMLElement>('[data-act="record"]')!;
@@ -3282,6 +3348,7 @@ export class TerminalView implements View {
       this.recording = [];
       btn.classList.add("recording");
       btn.innerHTML = `${icon("CircleStop", 15)}<span>기록 끝</span>`;
+      btn.title = "매크로 기록 중 · 누르면 끝내고 저장합니다";
       toast("매크로 기록을 시작했습니다. 입력한 키가 그대로 저장되므로 비밀번호는 입력하지 마세요.", "warn", 5000);
       this.term.focus();
       return;
@@ -3290,8 +3357,13 @@ export class TerminalView implements View {
     this.recording = null;
     btn.classList.remove("recording");
     btn.innerHTML = `${icon("Circle", 15)}<span>기록</span>`;
+    btn.title = "매크로 기록 시작 (입력하는 키를 저장해 나중에 다시 보냄)";
     if (!keys) return toast("기록된 입력이 없습니다", "info");
-    const res = await promptDialog({ title: "매크로 저장", label: "매크로 이름", icon: "Circle", confirm: "저장", value: `매크로 ${state.snippets.filter((s) => s.macro).length + 1}` });
+    const res = await promptDialog({ title: "매크로 저장", label: "매크로 이름", icon: "Circle", confirm: "저장", value: `매크로 ${state.snippets.filter((s) => s.macro).length + 1}`,
+      // An emptied name is asked again, not taken as "don't save" (the
+      // recording would be lost); 취소 still discards it.
+      validate: (v) => (v.trim() ? null : "이름을 입력하세요"),
+    });
     if (!res?.value.trim()) return toast("매크로를 저장하지 않았습니다", "info");
     addMacro(res.value.trim(), keys);
     toast(`매크로 "${userText(res.value.trim())}"를 저장했습니다. 스니펫 메뉴에서 다른 터미널에 재생할 수 있습니다.`, "success", 5000);
@@ -3408,7 +3480,7 @@ export class TerminalView implements View {
         termType: p === "serial" ? "" : String(this.session.options.termType ?? ""),
         rows: this.term.rows,
         cols: this.term.cols,
-        serial: p === "serial" ? { ...serialSettings(this.session.options), io: state.settings.serialIo } : null,
+        serial: p === "serial" ? { ...(this.serialLine = serialSettings(this.session.options)), io: state.settings.serialIo } : null,
         // Through a gateway tunnel the proxy is the gateway's business.
         proxy: tunnelPort ? null : proxyOf(this.session),
         },
@@ -3471,7 +3543,7 @@ export class TerminalView implements View {
     // (still owed if an earlier reconnect failed before it could).
     this.relog ||= !!this.logPath;
     this.logPath = null;
-    setPressed(this.el.querySelector('.view-actions [data-act="log"]'), false);
+    this.syncLogButton();
     this.writeNote(`\r\n\x1b[90m──────── ${tr("다시 연결")} ────────\x1b[0m\r\n`);
     this.connect();
   }
@@ -3933,17 +4005,9 @@ export class TerminalView implements View {
       .catch(() => {});
     // A saved session's login is fixed in its editor; "save and connect"
     // reconnects this tab with what was saved.
-    if (!state.sessions.some((s) => s.id === this.session.id)) return;
+    const edit = editSessionButton(this.session.id, () => !this.disposed && this.reconnect());
     const row = this.overlay.querySelector(".overlay-card .row");
-    const edit = h("button", { class: "btn" });
-    edit.innerHTML = `${icon("Pencil", 15)}세션 편집`;
-    edit.addEventListener("click", async () => {
-      const saved = state.sessions.find((s) => s.id === this.session.id);
-      if (!saved) return;
-      const res = await (await import("../sessionEditor")).editSession(saved);
-      if (res?.connect && !this.disposed) this.reconnect();
-    });
-    row?.insertBefore(edit, row.lastElementChild);
+    if (edit) row?.insertBefore(edit, row.lastElementChild);
   }
 
   /** The server said it does not know the terminal type (once per connection). */
@@ -5351,15 +5415,10 @@ export class TerminalView implements View {
 
   private setState(s: ViewState) {
     if (s !== "connected" && this.repeat) this.stopRepeat("연결이 끊어져 반복 실행을 멈췄습니다", "warn");
+    if (s === "closed" || s === "error") this.devicePendingEnd();
     this.state = s;
-    const label: Record<ViewState, string> = {
-      connecting: "연결 중",
-      connected: "연결됨",
-      closed: "종료됨",
-      error: "오류",
-    };
     const el = this.el.querySelector<HTMLElement>("[data-state]")!;
-    el.textContent = label[s];
+    el.textContent = STATE_TEXT[s];
     el.dataset.state = s;
     this.ws.changed();
   }
@@ -5530,18 +5589,30 @@ export class TerminalView implements View {
       if (enable) {
         const c = this.relog && this.logUsed ? { ...this.logUsed } : logConfig(this.session);
         if (ask && state.settings.logPrompt) {
-          const res = await promptDialog({
+          // The whole path, the folder a name alone goes to included: where to
+          // look for the file afterwards.
+          const folder = await api.logsFolder().catch(() => "");
+          const full = (name: string) => {
+            const p = previewPath(name, this.session);
+            return folder && !/^([a-z]:[\\/]|[\\/]{2})/i.test(p) ? `${folder}\\${p}` : p;
+          };
+          const asked = promptDialog({
             title: "로그 기록 시작",
             label: "로그 파일 이름",
             value: c.path,
             icon: "ScrollText",
             confirm: "기록 시작",
-            extra: `<p class="muted small">지금 시작하면: <b data-log-preview>${esc(previewPath(c.path, this.session))}</b></p>
-                    <p class="muted small">치환 문자: ${LOG_TOKENS}</p>`,
+            extra: `<p class="muted small log-preview">지금 시작하면: <b data-log-preview data-i18n-skip>${esc(full(c.path))}</b>${
+              folder ? `<button type="button" class="btn btn-sm" data-open-logs>${icon("FolderOpen", 13)}폴더 열기</button>` : ""
+            }</p>
+                    ${logTokens()}`,
             onInput: (value, form) => {
-              form.querySelector("[data-log-preview]")!.textContent = previewPath(value.trim() || c.path, this.session);
+              form.querySelector("[data-log-preview]")!.textContent = full(value.trim() || c.path);
             },
           });
+          // The dialog is on screen once promptDialog returns.
+          [...document.querySelectorAll<HTMLElement>("[data-open-logs]")].pop()?.addEventListener("click", () => void revealInExplorer(folder));
+          const res = await asked;
           if (!res || this.disposed) return;
           c.path = res.value.trim() || c.path;
         }
@@ -5549,8 +5620,10 @@ export class TerminalView implements View {
         options = backendLogOptions(c, this.session);
       }
       this.logPath = await api.termSetLogging(this.runtimeId, options);
-      setPressed(this.el.querySelector('.view-actions [data-act="log"]'), !!this.logPath);
-      if (this.logPath) toast(`로그 기록을 시작했습니다: ${userText(this.logPath)}`, "success");
+      this.syncLogButton();
+      // Where the file is, one click away (the toolbar button only stops it).
+      const path = this.logPath;
+      if (path) toast(`로그 기록을 시작했습니다: ${userText(path)}`, "success", 6000, { label: "폴더 열기", run: () => void revealInExplorer(path) });
       else toast("로그 기록을 중지했습니다");
       this.ws.changed();
     } catch (err) {
@@ -5700,11 +5773,11 @@ export class TerminalView implements View {
     const ctrlH = this.session.options.backspace === "ctrl-h";
     const network = this.keyMode === "network";
     contextMenu(r.left, r.bottom + 4, [
-      { label: "표준: Delete·Home·End를 VT 코드로", icon: network ? "Circle" : "Check", action: () => this.setKeyOption("keyMode", "standard") },
-      { label: "장비: Delete=Ctrl-D, Home=Ctrl-A, End=Ctrl-E", icon: network ? "Check" : "Circle", action: () => this.setKeyOption("keyMode", "network") },
+      { label: "표준: Delete·Home·End를 VT 코드로", checked: !network, action: () => this.setKeyOption("keyMode", "standard") },
+      { label: "장비: Delete=Ctrl-D, Home=Ctrl-A, End=Ctrl-E", checked: network, action: () => this.setKeyOption("keyMode", "network") },
       "-",
-      { label: "Backspace = DEL (^?)", icon: ctrlH ? "Circle" : "Check", action: () => this.setKeyOption("backspace", "del") },
-      { label: "Backspace = Ctrl-H (^H) — AIX·HP-UX", icon: ctrlH ? "Check" : "Circle", action: () => this.setKeyOption("backspace", "ctrl-h") },
+      { label: "Backspace = DEL (^?)", checked: !ctrlH, action: () => this.setKeyOption("backspace", "del") },
+      { label: "Backspace = Ctrl-H (^H) — AIX·HP-UX", checked: ctrlH, action: () => this.setKeyOption("backspace", "ctrl-h") },
     ]);
   }
 
@@ -5913,4 +5986,18 @@ export class TerminalView implements View {
     this.term.dispose();
     this.gateway.close();
   }
+}
+
+/** The first right-click paste on this PC: that it was a paste (a first-time
+ * user expects a menu), and where the menu is. */
+function rightClickPasteHint() {
+  const key = "bx.hint.rightClickPaste";
+  if (localStorage.getItem(key)) return;
+  // Only a hint: storage being full is not worth a message of its own.
+  try {
+    localStorage.setItem(key, "1");
+  } catch {
+    /* shown again next time */
+  }
+  toast("오른쪽 클릭은 붙여넣기입니다. 메뉴는 Shift+오른쪽 클릭으로 엽니다 (설정에서 바꿀 수 있음)", "info", 8000);
 }

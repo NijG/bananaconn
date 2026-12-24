@@ -8,6 +8,7 @@ import { icon } from "../icons";
 import { endpoint, PROTOCOLS, type Session } from "../model";
 import { contextMenu, errorText, esc, h, promptDialog, toast, setPressed } from "../ui";
 import { notesButton } from "../sessionNotes";
+import { editSessionButton } from "./editAfterFail";
 import { patchSession, state, takeSavedSession } from "../store";
 
 type Quality = "fast" | "balanced" | "sharp";
@@ -21,7 +22,7 @@ import { GatewayLink } from "../tunnels";
 import { desktopHost, ViewAi } from "../ai/viewAi";
 import { detectFileProtocol, fileSessionFor, fileTransferBlockedReason } from "../transfer";
 import { tr, userText } from "../i18n";
-import type { StatusInfo, View, ViewState, Workspace } from "../workspace";
+import { STATE_TEXT, type StatusInfo, type View, type ViewState, type Workspace } from "../workspace";
 
 export class VncView implements View {
   /** The session's notes button in the bar. */
@@ -70,16 +71,16 @@ export class VncView implements View {
          <span class="view-endpoint" data-i18n-skip>${esc(endpoint(session))}</span>
          <span class="view-state" data-state></span>
          <div class="view-actions">
-           <button class="tool" data-act="scale" title="창 크기에 맞추기">${icon("Maximize2", 15)}<span>맞춤</span></button>
-           <button class="tool" data-act="viewonly" title="보기 전용 (입력 차단)">${icon("Eye", 15)}<span>보기 전용</span></button>
+           <button class="tool" data-act="scale">${icon("Maximize2", 15)}<span>맞춤</span></button>
+           <button class="tool" data-act="viewonly">${icon("Eye", 15)}<span>보기 전용</span></button>
            <span class="tool-sep"></span>
-           <button class="tool" data-act="paste" title="내 클립보드 내용을 원격으로 보내기">${icon("Copy", 15)}<span>클립보드 보내기</span></button>
-           <button class="tool" data-act="cad" title="Ctrl+Alt+Del 보내기">${icon("Keyboard", 15)}<span>Ctrl+Alt+Del</span></button>
-           <button class="tool" data-act="quality" title="화질과 속도 (JPEG 화질·압축)">${icon("Sparkles", 15)}<span data-quality-label></span></button>
+           <button class="tool" data-act="paste" data-live title="내 클립보드 내용을 원격으로 보내기">${icon("Copy", 15)}<span>클립보드 보내기</span></button>
+           <button class="tool" data-act="cad" data-live title="Ctrl+Alt+Del 보내기">${icon("Keyboard", 15)}<span>Ctrl+Alt+Del</span></button>
+           <button class="tool" data-act="quality" title="화질과 속도 (JPEG 화질·압축)">${icon("Gauge", 15)}<span data-quality-label></span></button>
            <button class="tool" data-act="stats" title="전송 상태: 서버가 쓰는 인코딩, 초당 갱신, 받는 양">${icon("Activity", 15)}<span>상태</span></button>
            <button class="tool" data-act="files" title="이 PC와 파일 주고받기 (원격 PC의 SSH는 SFTP, 아니면 FTP로 자동 연결)">${icon("FolderLock", 15)}<span>파일 전송</span></button>
            <button class="tool" data-act="ai" title="AI: 화면 설명·캡처·대화">${icon("Sparkles", 15)}<span>AI</span></button>
-           <button class="tool" data-act="reconnect" title="다시 연결">${icon("RotateCw", 15)}</button>
+           <button class="tool" data-act="reconnect" title="다시 연결">${icon("RotateCw", 15)}<span class="minor">다시 연결</span></button>
          </div>
        </div>
        <div class="vnc-screen"></div>
@@ -149,7 +150,7 @@ export class VncView implements View {
     const r = this.el.querySelector<HTMLElement>('[data-act="quality"]')!.getBoundingClientRect();
     const item = (q: Quality, label: string) => ({
       label,
-      icon: this.quality === q ? "Check" : "Circle",
+      checked: this.quality === q,
       action: () => {
         this.session.options.vncQuality = q;
         if (!this.session.id.startsWith("quick-")) patchSession(this.session.id, {}, { vncQuality: q }).catch(() => {});
@@ -223,10 +224,11 @@ export class VncView implements View {
 
   private setState(s: ViewState) {
     this.state = s;
-    const label: Record<ViewState, string> = { connecting: "연결 중", connected: "연결됨", closed: "끊김", error: "오류" };
     const el = this.el.querySelector<HTMLElement>("[data-state]")!;
-    el.textContent = label[s];
+    // The same word as the status bar's (it said "끊김" here, "종료됨" there).
+    el.textContent = STATE_TEXT[s];
     el.dataset.state = s;
+    this.syncLive();
     this.ws.changed();
   }
 
@@ -422,6 +424,9 @@ export class VncView implements View {
     this.overlay.innerHTML = `<div class="overlay-card">${icon("WifiOff", 26)}<h3>${esc(msg)}</h3>
       <div class="row"><button class="btn btn-primary" data-o="re">${icon("RotateCw", 15)}다시 연결</button></div></div>`;
     this.overlay.querySelector('[data-o="re"]')!.addEventListener("click", () => this.reconnect());
+    // A failure (not a closed session): its address, port or password is fixed in the editor.
+    const edit = this.state === "error" && editSessionButton(this.session.id, () => this.el.isConnected && this.reconnect());
+    if (edit) this.overlay.querySelector(".overlay-card .row")!.append(edit);
   }
 
   private setScale(on: boolean) {
@@ -440,8 +445,20 @@ export class VncView implements View {
   }
 
   private syncToggles() {
-    setPressed(this.el.querySelector('[data-act="scale"]'), this.scale);
-    setPressed(this.el.querySelector('[data-act="viewonly"]'), this.viewOnly);
+    const scale = this.el.querySelector<HTMLElement>('[data-act="scale"]');
+    setPressed(scale, this.scale);
+    if (scale) scale.title = this.scale ? "지금 창에 맞춰 보는 중 · 누르면 실제 크기(1:1)로 봅니다" : "지금 실제 크기(1:1)로 보는 중 · 누르면 창에 맞춥니다";
+    const viewOnly = this.el.querySelector<HTMLElement>('[data-act="viewonly"]');
+    setPressed(viewOnly, this.viewOnly);
+    if (viewOnly) viewOnly.title = this.viewOnly ? "보기 전용: 입력을 보내지 않는 중 · 누르면 다시 조작합니다" : "보기 전용으로 바꾸기 (마우스·키보드 입력을 원격에 보내지 않음)";
+    this.syncLive();
+  }
+
+  /** Keys and text for the remote screen: only while there is one and it
+   * takes input (view-only drops them: they did nothing, and the paste said
+   * "보냈습니다"). */
+  private syncLive() {
+    this.el.querySelectorAll<HTMLButtonElement>("[data-live]").forEach((b) => (b.disabled = this.state !== "connected" || this.viewOnly));
   }
 
   /** RFB itself has no file transfer (TightVNC and UltraVNC each add their own).

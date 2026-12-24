@@ -10,7 +10,7 @@ import { sameHost } from "./ipLinks";
 import { PROTOCOLS, type Protocol, type Session } from "./model";
 import { copyAddresses, writeClipboard } from "./clipboard";
 import { tr } from "./i18n";
-import { keyHint } from "./keymap";
+import { keyHint, withKey } from "./keymap";
 import { clearDeviceAlert, deviceAlert } from "./deviceAlerts";
 import { connectEnded, connectFailed, connectStarted, type ConnectEnd } from "./connectLog";
 import { userText } from "./i18nTables";
@@ -47,7 +47,15 @@ export interface StatusInfo {
   protocol: Protocol;
   endpoint: string;
   state: ViewState;
+  /** In place of the state's usual word, for a view with no connection to
+   * hold (TFTP: "준비됨", not "연결됨" and for how long). */
+  stateText?: string;
   detail?: string;
+  /** What `detail` is, for its tooltip ("89×34" alone says little). */
+  detailTip?: string;
+  /** `detail` shows settings of the session (a serial line's "9600 8N1"):
+   * a click on it opens the session editor, where they are changed. */
+  detailEdit?: boolean;
   logPath?: string | null;
   /** Remote CPU/memory of an SSH tab (status bar monitor). */
   monitor?: MonitorInfo | null;
@@ -168,6 +176,12 @@ export interface Tab {
 
 export type Layout = "single" | "cols" | "rows" | "grid";
 const SLOT_COUNT: Record<Layout, number> = { single: 1, cols: 2, rows: 2, grid: 4 };
+/** A split chosen before any tab is open: what it will do. */
+const SPLIT_EMPTY: Record<Exclude<Layout, "single">, string> = {
+  cols: "화면을 좌우 2칸으로 나눴습니다. 세션을 열면 칸마다 하나씩 보입니다",
+  rows: "화면을 위아래 2칸으로 나눴습니다. 세션을 열면 칸마다 하나씩 보입니다",
+  grid: "화면을 4칸으로 나눴습니다. 세션을 열면 칸마다 하나씩 보입니다",
+};
 
 type Listener = () => void;
 
@@ -184,9 +198,41 @@ export class Workspace {
   private home: HTMLElement;
   private slotEls: HTMLElement[] = [];
   private dragTab: string | null = null;
+  /** The "+" after the last tab: what most tabbed programs have to open
+   * another one (here: pick a session, or make one). Kept last by renderTabs. */
+  private newTabBtn: HTMLButtonElement;
+  /** Before the "+", only while the tabs overflow: all of them in a menu,
+   * the ones scrolled out of sight too. */
+  private tabListBtn: HTMLButtonElement;
+  /** What the "+" does; main sets it (the command palette). */
+  onNewTab: (() => void) | null = null;
+  private edgeFrame = 0;
+  /** Tabs hidden past an edge of the bar (it hides its scrollbar): a shade on
+   * that side says there are more. Read once a frame, not per tab. */
+  private syncTabEdges = () => {
+    if (this.edgeFrame) return;
+    this.edgeFrame = requestAnimationFrame(() => {
+      this.edgeFrame = 0;
+      const bar = this.tabBar;
+      const max = bar.scrollWidth - bar.clientWidth;
+      bar.classList.toggle("more-left", bar.scrollLeft > 1);
+      bar.classList.toggle("more-right", bar.scrollLeft < max - 1);
+      bar.classList.toggle("overflowing", max > 1);
+    });
+  };
 
   constructor(tabBar: HTMLElement, grid: HTMLElement, home: HTMLElement) {
     this.tabBar = tabBar;
+    this.newTabBtn = h("button", { type: "button", class: "tab-new", title: withKey("새 탭: 세션 찾아 열기·새로 만들기", "app.commandPalette") }, icon("Plus", 16));
+    this.newTabBtn.addEventListener("click", () => this.onNewTab?.());
+    tabBar.appendChild(this.newTabBtn);
+    this.tabListBtn = h("button", { type: "button", class: "tab-list", title: "열린 탭 모두 보기", "aria-haspopup": "menu" }, icon("ChevronDown", 16));
+    this.tabListBtn.addEventListener("click", () => this.tabListMenu());
+    tabBar.insertBefore(this.tabListBtn, this.newTabBtn);
+    // Before the first tab, zero wide: carries the left shade (see syncTabEdges).
+    tabBar.prepend(h("span", { class: "tab-edge", "aria-hidden": "true" }));
+    tabBar.addEventListener("scroll", this.syncTabEdges, { passive: true });
+    new ResizeObserver(this.syncTabEdges).observe(tabBar);
     // The bar hides its scrollbar: let the mouse wheel scroll it sideways.
     tabBar.addEventListener(
       "wheel",
@@ -404,6 +450,8 @@ export class Workspace {
   }
 
   setLayout(layout: Layout) {
+    // With no tab open the home screen stays as it was: say what the choice did.
+    if (!this.tabs.length && layout !== this.layout && layout !== "single") toast(SPLIT_EMPTY[layout], "info", 5000);
     this.layout = layout;
     const count = SLOT_COUNT[layout];
     const kept = this.slots.slice(0, count);
@@ -505,14 +553,36 @@ export class Workspace {
         }
       } else {
         slot.querySelectorAll(":scope > .view").forEach((v) => parking.appendChild(v));
-        slot.appendChild(
-          h("div", { class: "slot-empty" }, `${icon("LayoutGrid", 28)}<p>탭을 클릭하거나 이곳으로 끌어 놓으세요</p>`),
-        );
+        slot.appendChild(this.emptySlot(i));
       }
     });
     this.highlightFocus();
     this.layoutVisible();
     this.notifyShown();
+  }
+
+  /** An empty split pane: the open tabs not on screen, any of them shown
+   * here with a click, and the command palette, to open a session here (a
+   * new tab goes to the focused pane). Up to six: more are in the tab bar. */
+  private emptySlot(i: number): HTMLElement {
+    const titles = this.tabTitles();
+    const off = this.tabs.filter((t) => !this.slots.includes(t.id)).slice(0, 6);
+    const el = h(
+      "div",
+      { class: "slot-empty" },
+      `${icon("LayoutGrid", 28)}<p>이 칸에 보여 줄 탭을 고르거나 세션을 여세요</p>
+      <div class="slot-picks">${off.map((t) => `<button type="button" class="btn btn-sm" data-show="${esc(t.id)}"><span data-i18n-skip>${esc(titles.get(t.id) ?? "")}</span></button>`).join("")}<button type="button" class="btn btn-sm btn-primary" data-open>${icon("Plus", 14)}세션 열기…</button></div>
+      <p class="small">탭을 이곳으로 끌어 놓아도 됩니다</p>`,
+    );
+    el.addEventListener("click", (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLElement>("button");
+      if (!b) return;
+      // The pane the button is in, by keyboard too (no mousedown on the slot).
+      this.focusSlot(i);
+      if (b.dataset.show) this.activate(b.dataset.show);
+      else this.onNewTab?.();
+    });
+    return el;
   }
 
   /** Last on-screen state reported to each view. */
@@ -588,7 +658,8 @@ export class Workspace {
         { label: "주소 복사", icon: "ClipboardList", action: () => void copyAddresses([tab.session]) },
         { label: "열린 탭 목록 복사", icon: "Table", hint: keyHint("tab.copyList"), action: () => void this.copyTabTable() },
         ...(this.tabMenuExtra?.(tab.session) ?? []),
-        { label: "탭 이름 바꾸기…", icon: "Pencil", action: () => void this.renameTab(tab) },
+        // Not the pencil of "세션 편집…" above: this names only the tab.
+        { label: "탭 이름 바꾸기…", icon: "TextCursorInput", action: () => void this.renameTab(tab) },
         // Broadcast to some of the open terminals: the others are left out.
         ...(tab.view.receiveBroadcast
           ? [
@@ -601,6 +672,8 @@ export class Workspace {
         { label: "탭 닫기", icon: "X", hint: keyHint("tab.close"), action: () => this.close(tab.id) },
         { label: "다른 탭 모두 닫기", icon: "X", hint: keyHint("tab.closeOthers"), action: () => this.closeOthers(tab.id), disabled: this.tabs.length < 2 },
         { label: "오른쪽 탭 모두 닫기", icon: "X", action: () => this.closeRight(tab.id), disabled: this.tabs.indexOf(tab) === this.tabs.length - 1 },
+        // Next to the closing: the way back after closing one too many.
+        { label: "닫은 탭 다시 열기", icon: "Undo2", hint: keyHint("tab.reopenClosed"), action: () => void this.reopenLastClosed(), disabled: !this.recentlyClosed(1).length },
       ]);
     });
   }
@@ -727,6 +800,28 @@ export class Workspace {
     return best;
   }
 
+  /** Every open tab in a menu under its button, in tab-bar order, the one
+   * in front checked: a tab scrolled out of the bar is one click away. */
+  private tabListMenu() {
+    const r = this.tabListBtn.getBoundingClientRect();
+    const titles = this.tabTitles();
+    const active = this.slots[this.focused];
+    contextMenu(
+      r.left,
+      r.bottom + 2,
+      this.tabs.map((t) => ({
+        label: titles.get(t.id) ?? t.view.title(),
+        userLabel: true,
+        icon: t.id === active ? "Check" : PROTOCOLS[t.session.protocol].icon,
+        hint: `${PROTOCOLS[t.session.protocol].label} · ${STATE_TEXT[t.view.state]}`,
+        action: () => {
+          this.activate(t.id);
+          t.el.scrollIntoView({ block: "nearest", inline: "nearest" });
+        },
+      })),
+    );
+  }
+
   /** The name the tab bar shows for a view's tab (the user's label, numbered
    * like the bar), for messages that must say which tab they are about. */
   nameOf(view: View): string {
@@ -750,6 +845,9 @@ export class Workspace {
       // Marked when what is typed in the active tab reaches it (see mirrorTargets).
       const from = this.activeTab?.view;
       // Not a tab left out, and nothing at all while the tab typed in is one.
+      // The key, and the middle click (closes with no aim at the small ×).
+      const closeKey = keyHint("tab.close");
+      const closeTip = closeKey ? `탭 닫기 (${closeKey}) · 마우스 가운데 버튼으로 탭을 눌러도 닫힙니다` : "탭 닫기 · 마우스 가운데 버튼으로 탭을 눌러도 닫힙니다";
       const receives =
         this.broadcast && !!t.view.receiveBroadcast && t.view.state === "connected" && !t.noBroadcast && !this.activeTab?.noBroadcast && (!from || samePhase(t.view, from));
       t.el.className = `tab state-${t.view.state}${t.id === active ? " active" : ""}${shownElsewhere ? " visible" : ""}${receives ? " broadcasting" : ""}${this.broadcast && t.noBroadcast ? " no-broadcast" : ""}${t.alertNote ? " device-alert" : ""}`;
@@ -761,7 +859,7 @@ export class Workspace {
       const html = `<span class="tab-dot"></span>
         <span class="tab-title" data-i18n-skip>${esc(title)}</span>
         <span class="tab-badge" hidden></span>
-        <button class="tab-close" data-close title="닫기">${icon("X", 13)}</button>`;
+        <button class="tab-close" data-close title="${esc(closeTip)}">${icon("X", 13)}</button>`;
       if (t.el.dataset.html !== html) {
         t.el.innerHTML = html;
         t.el.dataset.html = html;
@@ -778,11 +876,14 @@ export class Workspace {
     if (order.length !== this.tabs.length || this.tabs.some((t, i) => order[i] !== t.el)) {
       this.tabs.forEach((t) => this.tabBar.appendChild(t.el));
     }
+    if (this.tabBar.lastElementChild !== this.newTabBtn) this.tabBar.appendChild(this.newTabBtn);
+    if (this.newTabBtn.previousElementSibling !== this.tabListBtn) this.tabBar.insertBefore(this.tabListBtn, this.newTabBtn);
     // Keep the active tab in view when the bar overflows.
     if (active !== this.shownTab) {
       this.shownTab = active ?? null;
       this.tabs.find((t) => t.id === active)?.el.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
+    this.syncTabEdges();
   }
 
   /** A marked tab's device is always in deviceAlerts too (main's markDevice):

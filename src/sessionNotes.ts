@@ -16,7 +16,7 @@ function notesOf(id: string): string {
 /** The notes button for a tab of the session `sessionId`; `edit` opens the
  * session editor. `dispose` with the tab. */
 export function notesButton(sessionId: string, edit: (s: Session) => void): { el: HTMLButtonElement; dispose: () => void } {
-  const el = h("button", { type: "button", class: "tool notes-tool", title: "세션 메모", "aria-pressed": "false" }, icon("StickyNote", 15));
+  const el = h("button", { type: "button", class: "tool notes-tool", title: "세션 메모", "aria-pressed": "false" }, `${icon("StickyNote", 15)}<span class="minor">메모</span>`);
   let pop: HTMLElement | null = null;
   const fill = () => {
     // User text: set as text, never parsed or translated.

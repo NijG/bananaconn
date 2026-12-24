@@ -8,7 +8,7 @@ import { proxyOf } from "./proxy";
 import { icon } from "./icons";
 import { endpoint, parseTarget, unusableHost, type Session } from "./model";
 import { saveLocal, state } from "./store";
-import { confirmDialog, confirmDiscard, errorText, esc, formValues, modal, promptDialog, toast } from "./ui";
+import { confirmDialog, confirmDiscard, errorText, esc, flagField, formValues, modal, promptDialog, toast } from "./ui";
 import { userText } from "./i18n";
 import { forgetHostKey } from "./hostKeys";
 import { writeClipboard } from "./clipboard";
@@ -122,7 +122,7 @@ export async function openSshTunnel(
           title: "처음 접속하는 게이트웨이",
           icon: "ShieldCheck",
           message: `게이트웨이 <b data-i18n-skip>${esc(gw.host)}</b>의 호스트 키를 아직 신뢰한 적이 없습니다.<br><br>
-            지문: <code class="fp">${esc(fp)}</code><br><br>서버 관리자가 알려 준 지문과 같은지 확인한 다음 신뢰하세요.`,
+            지문: <code class="fp">${esc(fp)}</code><br><br>서버 관리자가 알려 준 지문과 같은지 확인한 다음 신뢰하세요.<br><br><span class="first-hint">이 서버에 처음 연결한다면 이 창이 뜨는 것이 정상입니다. 전에 연결하던 서버인데 이 창이 뜨면 연결하지 말고 관리자에게 확인하세요.</span>`,
           confirm: "신뢰하고 연결",
         });
         if (!ok) return null;
@@ -259,7 +259,7 @@ export function openTunnelManager() {
     icon: "Waypoints",
     width: 760,
     body: `<div class="tunnels">
-        <p class="muted small">내 PC의 포트로 들어온 연결을 SSH 서버를 거쳐 다른 주소로 보냅니다(ssh -L). 예: 로컬 15432 → db.internal:5432</p>
+        <p class="muted small">내 PC의 포트로 들어온 연결을 SSH 서버를 거쳐 다른 주소로 보냅니다(ssh -L). 터널을 시작한 뒤 다른 프로그램(DB 도구, 브라우저 등)에서 127.0.0.1:내 PC 포트로 접속하세요.</p>
         <div class="tunnel-list"></div>
         <form class="form tunnel-new" autocomplete="off">
           <h4 data-form-title>새 터널</h4>
@@ -270,6 +270,7 @@ export function openTunnelManager() {
             <label class="field"><span>대상 호스트 (SSH 서버에서 본 주소)</span><input name="targetHost" placeholder="db.internal" spellcheck="false"/></label>
             <label class="field"><span>대상 포트</span><input name="targetPort" type="number" min="1" max="65535" placeholder="5432"/></label>
           </div>
+          <div class="tunnel-route" data-route aria-live="polite"></div>
           <div class="row"><button type="button" class="btn" data-cancel-edit hidden>취소</button><button type="submit" class="btn btn-primary" data-submit>${icon("Plus", 14)}추가</button></div>
         </form>
       </div>`,
@@ -302,6 +303,21 @@ export function openTunnelManager() {
   const submitBtn = form.querySelector<HTMLButtonElement>("[data-submit]")!;
   const cancelBtn = form.querySelector<HTMLButtonElement>("[data-cancel-edit]")!;
   const field = (n: string) => form.querySelector<HTMLInputElement | HTMLSelectElement>(`[name=${n}]`)!;
+  const routeEl = form.querySelector<HTMLElement>("[data-route]")!;
+  /** The form read as the way a connection goes, as it is typed: the address
+   * another program connects to, the SSH server, the address it reaches.
+   * What is not typed yet shows the field's example, dimmed. */
+  const drawRoute = () => {
+    const part = (v: string, example: string) => `<span class="${v ? "" : "ph"}" data-i18n-skip>${esc(v || example)}</span>`;
+    const gw = state.sessions.find((s) => s.id === field("gateway").value);
+    const arrow = `<span class="tunnel-arrow" aria-hidden="true">→</span>`;
+    routeEl.innerHTML = `<span class="muted small">연결 경로</span>
+      <code title="다른 프로그램에서 접속할 주소"><span data-i18n-skip>127.0.0.1:</span>${part(field("localPort").value.trim(), "15432")}</code>${arrow}
+      <code title="SSH 서버">${gw ? part(gw.name, "") : `<span class="ph">SSH 서버</span>`}</code>${arrow}
+      <code title="SSH 서버가 연결할 주소">${part(field("targetHost").value.trim(), "db.internal")}<span data-i18n-skip>:</span>${part(field("targetPort").value.trim(), "5432")}</code>`;
+  };
+  form.addEventListener("input", drawRoute);
+  form.addEventListener("change", drawRoute);
   const setEditing = (t: SavedTunnel | null) => {
     form.reset();
     cloned = null;
@@ -318,6 +334,7 @@ export function openTunnelManager() {
     submitBtn.innerHTML = t ? `${icon("Check", 14)}저장` : `${icon("Plus", 14)}추가`;
     cancelBtn.hidden = !t;
     render();
+    drawRoute();
     if (t) field("localPort").focus();
   };
   cancelBtn.addEventListener("click", () => setEditing(null));
@@ -358,8 +375,8 @@ export function openTunnelManager() {
             r && WEB_PORTS[t.targetPort] ? `<button class="tool" data-open-web title="브라우저에서 열기">${icon("Globe", 14)}</button>` : ""
           }
           <button class="tool" data-clone title="복제 (다른 내 PC 포트로)">${icon("Copy", 14)}</button>
-          <button class="tool" data-edit title="수정" ${r || busy.has(t.id) ? "disabled" : ""}>${icon("Pencil", 14)}</button>
-          <button class="tool" data-del title="삭제" ${r || busy.has(t.id) ? "disabled" : ""}>${icon("Trash2", 14)}</button>
+          <button class="tool" data-edit title="${r ? "수정 (실행 중에는 먼저 중지하세요)" : "수정"}" ${r || busy.has(t.id) ? "disabled" : ""}>${icon("Pencil", 14)}</button>
+          <button class="tool" data-del title="${r ? "삭제 (실행 중에는 먼저 중지하세요)" : "삭제"}" ${r || busy.has(t.id) ? "disabled" : ""}>${icon("Trash2", 14)}</button>
         </div>`;
       return { id: t.id, html, stats: r ? ` · 연결 ${r.active}개 / 누적 ${r.total}` : "" };
     });
@@ -408,6 +425,7 @@ export function openTunnelManager() {
       field("targetHost").value = t.targetHost;
       field("targetPort").value = String(t.targetPort);
       cloned = formValues(form);
+      drawRoute();
       return void field("localPort").focus();
     }
     // Its values into the form below, to change and save in place.
@@ -458,6 +476,11 @@ export function openTunnelManager() {
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     const val = (n: string) => form.querySelector<HTMLInputElement | HTMLSelectElement>(`[name=${n}]`)!.value.trim();
+    // Said, with the field to fix marked and focused (checked in the form's order).
+    const refuse = (n: string, msg: string) => {
+      flagField(form.querySelector<HTMLInputElement | HTMLSelectElement>(`[name=${n}]`));
+      toast(msg, "warn");
+    };
     // "db.internal:5432", "[fe80::1]:22" or "http://db:8080/" pasted into the
     // host field: split off the port (the port field, if filled, wins), as
     // the SSH server would otherwise be asked for a host named "db.internal:5432".
@@ -466,7 +489,7 @@ export function openTunnelManager() {
     let targetHost = val("targetHost");
     let targetPort = val("targetPort");
     const parsed = parseTarget(targetHost);
-    if (parsed?.username) return toast("호스트 이름이 올바르지 않습니다", "warn");
+    if (parsed?.username) return refuse("targetHost", "호스트 이름이 올바르지 않습니다");
     if (parsed) {
       targetHost = parsed.host;
       targetPort ||= parsed.port ? String(parsed.port) : "";
@@ -481,11 +504,15 @@ export function openTunnelManager() {
       targetPort: Number(targetPort),
     };
     // None chosen (a change or a clone of a tunnel whose session is gone) while there are some.
-    if (!t.gatewayId) return toast(sshSessions().length ? "SSH 서버를 고르세요" : "먼저 SSH 세션을 저장하세요", "warn");
-    if (!validPort(t.localPort) || !validPort(t.targetPort)) return toast("포트는 1부터 65535 사이의 정수여야 합니다", "warn");
-    if (!t.targetHost) return toast("대상 호스트를 입력하세요", "warn");
-    if (unusableHost(t.targetHost)) return toast("호스트 이름이 올바르지 않습니다", "warn");
-    if (list.some((x) => x.id !== t.id && x.localPort === t.localPort)) return toast(`내 PC 포트 ${t.localPort}을(를) 쓰는 터널이 이미 있습니다`, "warn");
+    if (!t.gatewayId) return sshSessions().length ? refuse("gateway", "SSH 서버를 고르세요") : toast("먼저 SSH 세션을 저장하세요", "warn");
+    // Left empty: which one to fill in, before the range a wrong number gets.
+    if (!val("localPort")) return refuse("localPort", "내 PC 포트를 입력하세요");
+    if (!validPort(t.localPort)) return refuse("localPort", "포트는 1부터 65535 사이의 정수여야 합니다");
+    if (!t.targetHost) return refuse("targetHost", "대상 호스트를 입력하세요");
+    if (unusableHost(t.targetHost)) return refuse("targetHost", "호스트 이름이 올바르지 않습니다");
+    if (!targetPort) return refuse("targetPort", "대상 포트를 입력하세요");
+    if (!validPort(t.targetPort)) return refuse("targetPort", "포트는 1부터 65535 사이의 정수여야 합니다");
+    if (list.some((x) => x.id !== t.id && x.localPort === t.localPort)) return refuse("localPort", `내 PC 포트 ${t.localPort}을(를) 쓰는 터널이 이미 있습니다`);
     if (editing) {
       // Started (or deleted) since the form was filled: a running tunnel keeps
       // what it was opened with, so it is not changed under it.
@@ -504,10 +531,12 @@ export function openTunnelManager() {
     form.reset();
     cloned = null;
     render();
+    drawRoute();
   });
 
   timer = window.setInterval(refresh, 2000);
   refresh();
+  drawRoute();
 }
 
 /** The tunnel one tab keeps to its session's gateway, reused across reconnects

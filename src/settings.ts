@@ -5,12 +5,12 @@ import { icon } from "./icons";
 import { state, updateSettings, type Settings, type TriggerRule } from "./store";
 import { appLock, openMasterPassword } from "./lock";
 import { LIGHT_THEMES, TERM_THEMES } from "./themes";
-import { confirmDialog, esc, h, listKeys, markTerms, matchesTerms, modal, searchTerms, toast } from "./ui";
+import { confirmDialog, confirmDiscard, esc, formValues, h, listKeys, markTerms, modal, searchTerms, toast } from "./ui";
 import { clearCommandHistory, commandHistoryCount } from "./cmdLine";
 import { aiSettingsSection, wireAiSettings } from "./ai/settings";
 import { checkForUpdate, refusedNasAccount } from "./updates";
-import { compile, DEFAULT_RISK_RULES, riskRules, type RiskRule } from "./riskRules";
-import { isLanguage, LANGUAGES, language as shownLanguage } from "./i18n";
+import { compile, DEFAULT_RISK_RULES, riskRules, testRiskRules, type RiskRule } from "./riskRules";
+import { isLanguage, LANGUAGES, language as shownLanguage, userText } from "./i18n";
 import { logFields, previewDefaultPath, runnableLogName, wireLogBrowse } from "./logOptions";
 
 const FONTS = [
@@ -51,9 +51,26 @@ const PAGES: { id: string; label: string; icon: string }[] = [
   { id: "update", label: "업데이트", icon: "RefreshCw" },
 ];
 
+/** Words people type for what the settings call otherwise ("폰트" for 글꼴,
+ * "다크" for the dark-background theme): a search word of a group finds a
+ * setting by any word of it. Lower-case; whole search words only. */
+const SETTING_WORDS: string[][] = [
+  ["폰트", "글꼴", "font"],
+  ["컬러", "테마", "color", "colour", "theme"],
+  ["다크", "다크모드", "어두운", "dark"],
+  ["라이트", "라이트모드", "밝은", "light"],
+  ["버퍼", "스크롤백", "scrollback"],
+  ["비번", "암호", "비밀번호", "password"],
+  ["재접속", "재연결", "다시 연결", "reconnect"],
+  ["모니터링", "모니터", "cpu", "메모리"],
+  ["핫키", "단축키", "hotkey", "shortcut"],
+];
+/** A search word with the words of its group (itself alone when it has none). */
+const widen = (term: string) => SETTING_WORDS.find((g) => g.includes(term)) ?? [term];
+
 /** Split the settings form into pages at its section headings, with a menu
  * on the left; the fields stay in the one form, so saving is unchanged. */
-function paginate(form: HTMLFormElement, start: string | undefined) {
+function paginate(form: HTMLFormElement, start: string | undefined, query?: string) {
   const pages = new Map<string, HTMLElement>();
   let current = document.createElement("div");
   current.className = "settings-page";
@@ -81,7 +98,7 @@ function paginate(form: HTMLFormElement, start: string | undefined) {
   // Search over every page: the settings as shown (in the language on
   // screen), each found one listed as "page / setting"; picking one opens
   // its page with the setting in view.
-  const search = h("input", { type: "search", class: "settings-search", placeholder: "설정 검색", spellcheck: "false", autocomplete: "off", "aria-label": "설정 검색" });
+  const search = h("input", { type: "search", class: "list-search settings-search", placeholder: "설정 검색", spellcheck: "false", autocomplete: "off", "aria-label": "설정 검색" });
   nav.prepend(search);
   // data-clears-search: Esc on a hit clears the search (ui.ts modal), not the dialog.
   const results = h("div", { class: "settings-results", role: "list", "data-clears-search": "" });
@@ -135,11 +152,12 @@ function paginate(form: HTMLFormElement, start: string | undefined) {
     window.setTimeout(() => el.classList.remove("settings-flash"), 1600);
     (el.matches("button") ? el : el.querySelector<HTMLElement>("input:not([type=hidden]), select, textarea"))?.focus({ preventScroll: true });
   };
-  /** Why a setting was found when its name lacks a word: a short piece of its
-   * explanation around the first such word ("" when the name has them all). */
-  const whyOf = (el: HTMLElement, title: string, terms: string[]) => {
+  /** Why a setting was found when its name lacks a search word (by none of
+   * its group's words): a short piece of its explanation around the first such
+   * word ("" when the name has them all). */
+  const whyOf = (el: HTMLElement, title: string, groups: string[][]) => {
     const lowTitle = title.toLowerCase();
-    const missing = terms.filter((t) => !lowTitle.includes(t));
+    const missing = groups.filter((g) => !g.some((w) => lowTitle.includes(w))).flat();
     if (!missing.length) return "";
     const text = (el.querySelector("small")?.textContent ?? "").replace(/\s+/g, " ").trim();
     const low = text.toLowerCase();
@@ -159,7 +177,13 @@ function paginate(form: HTMLFormElement, start: string | undefined) {
     // reconnect"): an English word finds a setting whatever the screen language.
     const hay = (el: HTMLElement) =>
       `${el.textContent ?? ""} ${[...el.querySelectorAll("[name]")].map((x) => x.getAttribute("name")!.replace(/([a-z])([A-Z])/g, "$1 $2")).join(" ")}`.toLowerCase();
-    found = settings().filter((el) => matchesTerms(hay(el), terms));
+    found = settings().filter((el) => {
+      const text = hay(el);
+      return terms.every((t) => widen(t).some((w) => text.includes(w)));
+    });
+    // Marked, and explained, by the words that found them too ("글꼴" for "폰트").
+    const groups = terms.map(widen);
+    const words = groups.flat();
     results.hidden = false;
     // Text taken from the page as shown (already in the screen's language).
     results.innerHTML = found.length
@@ -168,15 +192,21 @@ function paginate(form: HTMLFormElement, start: string | undefined) {
             const page = el.closest<HTMLElement>(".settings-page")!.dataset.page!;
             const where = nav.querySelector(`[data-page="${page}"] span`)?.textContent ?? "";
             const title = titleOf(el);
-            const why = whyOf(el, title, terms);
-            return `<button type="button" class="settings-hit" role="listitem" data-hit="${i}" data-i18n-skip><small>${esc(where)}</small><span>${markTerms(title, terms)}</span>${
-              why ? `<em class="settings-hit-why">${markTerms(why, terms)}</em>` : ""
+            const why = whyOf(el, title, groups);
+            return `<button type="button" class="settings-hit" role="listitem" data-hit="${i}" data-i18n-skip><small>${esc(where)}</small><span>${markTerms(title, words)}</span>${
+              why ? `<em class="settings-hit-why">${markTerms(why, words)}</em>` : ""
             }</button>`;
           })
           .join("")
-      : `<p class="muted">일치하는 설정이 없습니다</p>`;
+      : `<p class="muted">일치하는 설정이 없습니다</p><button type="button" class="btn btn-sm" data-clear-search>${icon("X", 14)}검색 지우기</button>`;
   });
   results.addEventListener("click", (e) => {
+    // Nothing found: back to the page that was open, the box still to type in.
+    if ((e.target as HTMLElement).closest("[data-clear-search]")) {
+      search.value = "";
+      search.dispatchEvent(new Event("input"));
+      return search.focus();
+    }
     const i = (e.target as HTMLElement).closest<HTMLElement>("[data-hit]")?.dataset.hit;
     if (i !== undefined && found[Number(i)]) go(found[Number(i)]);
   });
@@ -195,6 +225,12 @@ function paginate(form: HTMLFormElement, start: string | undefined) {
     /* ignore */
   }
   show(start ?? remembered ?? "general");
+  // Searched for from the command palette: the hits listed, more to type.
+  if (query) {
+    search.value = query;
+    search.dispatchEvent(new Event("input"));
+    search.focus();
+  }
 }
 
 /** Show the settings page holding this field (a refused save points at it). */
@@ -203,17 +239,23 @@ function revealPage(el: Element | null | undefined) {
   if (page) el!.closest("form")?.querySelector<HTMLElement>(`.settings-nav [data-page="${page}"]`)?.click();
 }
 
-/** `section`: open at that page (e.g. "update" from the update login guide). */
-export function openSettings(section?: "update" | "risk" | "shortcuts" | "ai") {
+/** `section`: open at that page (e.g. "update" from the update login guide);
+ * `query`: with the settings search showing what it finds. */
+export function openSettings(section?: "update" | "risk" | "shortcuts" | "ai", query?: string) {
   const s = state.settings;
   const passwords = state.credentials.filter((c) => c.kind === "password");
   const check = (name: keyof Settings, label: string, hint: string) =>
     `<label class="check block"><input type="checkbox" name="${name}" ${s[name] ? "checked" : ""}/>
        <span><b>${label}</b><small>${hint}</small></span></label>`;
+  // Set once the form is drawn (below): whether anything differs from what was shown.
+  let changed = () => false;
   const m = modal({
     title: "설정",
     icon: "Settings",
     width: 860,
+    // Esc or a click outside, easy to do by accident, would drop a picked theme
+    // or typed value without a word.
+    beforeDismiss: () => !changed() || confirmDiscard(),
     body: `<form class="form settings">
         <div class="lang-row"><span>화면 언어 <span data-i18n-skip>(LANGUAGE)</span><small>고르기 전에는 Windows 표시 언어를 따릅니다</small></span>
           <select class="lang-select" name="uiLanguage" aria-label="화면 언어" data-i18n-skip>
@@ -242,9 +284,9 @@ export function openSettings(section?: "update" | "risk" | "shortcuts" | "ai") {
         ${check("cmdSuggest", "명령 자동 완성 제안", "전에 실행한 명령과 스니펫에서 나머지를 회색으로 보여 줍니다. → 또는 End로 모두, Ctrl+→로 한 단어씩 입력합니다. Tab은 서버의 자동 완성 그대로입니다. 위험 명령과 비밀번호·토큰이 든 명령은 기록하지도 제안하지도 않습니다.")}
         <div class="row"><button type="button" class="btn btn-sm" data-clear-history>${icon("Trash2", 14)}명령 기록 지우기</button></div>
         ${check("highlightKeywords", "출력 키워드 강조", "ERROR·FAIL은 빨강, WARN은 노랑, OK·SUCCESS는 초록으로 표시합니다. 색을 직접 쓰는 프로그램과 vim 같은 전체 화면 프로그램에는 적용하지 않습니다.")}
-        ${check("copyOnSelect", "선택하면 바로 복사", "PuTTY처럼 드래그로 선택한 글자를 클립보드에 복사합니다.")}
+        ${check("copyOnSelect", "선택하면 바로 복사", "마우스로 끌어 선택한 글자를 Ctrl+C 없이 바로 클립보드에 복사합니다 (PuTTY와 같은 방식).")}
         ${check("linkNeedsCtrl", "링크는 Ctrl+클릭으로 열기", "끄면 출력에 보이는 주소를 그냥 클릭해도 브라우저에서 엽니다.")}
-        ${check("rightClickPaste", "오른쪽 클릭으로 붙여넣기", "터미널에서 오른쪽 버튼을 누르면 클립보드 내용을 붙여넣습니다.")}
+        ${check("rightClickPaste", "오른쪽 클릭으로 붙여넣기", "터미널에서 오른쪽 버튼을 누르면 클립보드 내용을 붙여넣습니다. Shift+오른쪽 클릭은 메뉴를 엽니다.")}
         ${check("confirmMultiPaste", "여러 줄을 붙여넣기 전에 확인", "두 줄 이상을 붙여넣거나 텍스트 파일을 보낼 때 내용을 미리 보여 주고 보낼지 묻습니다.")}
         <div class="grid-2">
           <label class="field span-2"><span>장비 콘솔에 여러 줄 보내기 (시리얼 · 콘솔 서버 텔넷)</span><select name="pasteMode">
@@ -275,6 +317,10 @@ export function openSettings(section?: "update" | "risk" | "shortcuts" | "ai") {
         <h4 data-section="risk">위험 명령</h4>
         <p class="muted small">보내는 내용을 줄마다 정규식(대소문자 무시)으로 검사합니다. <b>차단</b>: 보내지 않습니다. <b>경고</b>: 확인한 뒤에만 보내고, 그 탭의 로그를 켜며 위험 명령 기록(risky-commands.log)에 남깁니다.</p>
         ${check("checkTypedCommands", "직접 입력한 명령도 검사", "Enter를 누를 때 화면에 보이는 명령 줄을 같은 규칙으로 검사합니다. 명령 기록(↑↓)이나 Tab 자동 완성으로 만든 명령도 검사하고, vi·less처럼 화면 전체를 쓰는 프로그램 안에서는 검사하지 않습니다.")}
+        <div class="risk-test">
+          <input data-risk-test class="mono" spellcheck="false" autocomplete="off" placeholder="명령을 입력해 어느 규칙에 걸리는지 시험 (예: sudo reboot)" />
+          <span class="small" data-risk-test-out aria-live="polite"></span>
+        </div>
         <div class="risk-rules" data-risk-rules></div>
         <div class="row">
           <button type="button" class="btn btn-sm" data-risk-add>${icon("Plus", 14)}규칙 추가</button>
@@ -304,7 +350,7 @@ export function openSettings(section?: "update" | "risk" | "shortcuts" | "ai") {
           "모든 터미널 세션을 연결하면 자동으로 기록",
         )}
         <p class="muted small">저장되는 파일 이름 예시: <b data-log-preview data-i18n-skip>${esc(previewDefaultPath(s.logTemplate))}</b></p>
-        ${check("logPrompt", "툴바의 로그 버튼으로 시작할 때 파일 이름 묻기", "SecureCRT의 Prompt for filename처럼 시작 전에 이름을 확인·수정할 수 있습니다.")}
+        ${check("logPrompt", "툴바의 로그 버튼으로 시작할 때 파일 이름 묻기", "기록을 시작하기 전에 파일 이름을 보여 주어 확인하고 고칠 수 있습니다 (SecureCRT의 Prompt for filename과 같은 기능).")}
         <div class="row"><button type="button" class="btn" data-logs>${icon("FolderOpen", 14)}기본 로그 폴더 열기</button></div>
         <h4 data-section="update">업데이트</h4>
         <p class="muted small">새 버전은 GitHub(github.com/NijG/bananaconn)에서 먼저 확인합니다. 보안 정책으로 GitHub에 접속할 수 없는 PC는 아래에 새 버전을 올려 두는 NAS 폴더를 지정하세요.</p>
@@ -322,7 +368,7 @@ export function openSettings(section?: "update" | "risk" | "shortcuts" | "ai") {
   });
   m.root.querySelector("[data-master]")!.addEventListener("click", () => openMasterPassword());
   m.root.querySelector("[data-shortcuts]")!.addEventListener("click", () => void import("./shortcuts").then((x) => x.openShortcuts()));
-  paginate(m.root.querySelector<HTMLFormElement>("form.settings")!, section);
+  paginate(m.root.querySelector<HTMLFormElement>("form.settings")!, section, query);
   // Applies at once (and is saved at once): the whole app switches language.
   m.root.querySelector<HTMLSelectElement>("[name=uiLanguage]")!.addEventListener("change", (e) => {
     const value = (e.target as HTMLSelectElement).value;
@@ -354,6 +400,40 @@ export function openSettings(section?: "update" | "risk" | "shortcuts" | "ai") {
           .join("")
       : `<p class="muted small">규칙이 없습니다. 모든 스니펫이 확인 없이 전송됩니다.</p>`;
   };
+  // A command tried against the rules as they stand here (saved or not): the
+  // rule it hits named and its row shown, so the regular expressions need not
+  // be read to know what a rule catches.
+  const testIn = m.root.querySelector<HTMLInputElement>("[data-risk-test]")!;
+  const testOut = m.root.querySelector<HTMLElement>("[data-risk-test-out]")!;
+  const runTest = (reveal = false) => {
+    rulesEl.querySelector(".risk-rule.hit")?.classList.remove("hit");
+    const line = testIn.value;
+    if (!line.trim()) {
+      testOut.textContent = "";
+      testOut.className = "small";
+      return;
+    }
+    const hit = testRiskRules(line, rules);
+    if (!hit) {
+      testOut.textContent = "걸리는 규칙이 없습니다. 확인 없이 보냅니다.";
+      testOut.className = "small risk-test-ok";
+      return;
+    }
+    const what = userText(hit.note || hit.pattern);
+    testOut.textContent = hit.action === "block" ? `차단: ${what}` : `경고: ${what}`;
+    testOut.className = `small risk-test-${hit.action}`;
+    const row = rulesEl.querySelector<HTMLElement>(`.risk-rule[data-i="${rules.indexOf(hit)}"]`);
+    row?.classList.add("hit");
+    if (reveal) row?.scrollIntoView({ block: "nearest" });
+  };
+  testIn.addEventListener("input", () => runTest(true));
+  testIn.addEventListener("keydown", (e) => {
+    // Enter here would save the settings (the form's submit): it only shows the row.
+    if (e.key === "Enter") {
+      e.preventDefault();
+      runTest(true);
+    }
+  });
   rulesEl.addEventListener("input", (e) => {
     const el = e.target as HTMLInputElement | HTMLSelectElement;
     const i = Number(el.closest<HTMLElement>("[data-i]")?.dataset.i);
@@ -362,12 +442,14 @@ export function openSettings(section?: "update" | "risk" | "shortcuts" | "ai") {
     if (k === "action") rules[i].action = el.value === "block" ? "block" : "warn";
     else rules[i][k] = el.value;
     if (k === "pattern") el.classList.toggle("invalid", !compile(rules[i]));
+    runTest();
   });
   rulesEl.addEventListener("click", (e) => {
     const del = (e.target as HTMLElement).closest("[data-del]");
     if (!del) return;
     rules.splice(Number(del.closest<HTMLElement>("[data-i]")!.dataset.i), 1);
     renderRules();
+    runTest();
   });
   m.root.querySelector("[data-risk-add]")!.addEventListener("click", () => {
     rules.push({ action: "warn", pattern: "", note: "" });
@@ -377,6 +459,7 @@ export function openSettings(section?: "update" | "risk" | "shortcuts" | "ai") {
   m.root.querySelector("[data-risk-reset]")!.addEventListener("click", () => {
     rules = DEFAULT_RISK_RULES.map((r) => ({ ...r }));
     renderRules();
+    runTest();
   });
   // Output trigger rules: edited here, saved with the other settings.
   let trigs: TriggerRule[] = (s.triggers ?? []).map((t) => ({ ...t }));
@@ -389,6 +472,13 @@ export function openSettings(section?: "update" | "risk" | "shortcuts" | "ai") {
       return false;
     }
   };
+  // Rules to start from when there are none: added as rows to adjust, saved
+  // only with the settings. Patterns match case as typed (terminal.ts ruleRe).
+  const TRIGGER_EXAMPLES: { label: string; icon: string; rule: TriggerRule }[] = [
+    { label: "장비 심각 로그 알림", icon: "Bell", rule: { pattern: String.raw`%[A-Z0-9_]+-[0-3]-[A-Z0-9_]+`, action: "alert", value: "", enabled: true } },
+    { label: "확인 질문에 소리", icon: "Volume2", rule: { pattern: String.raw`[[(](yes/no|y/n|confirm)[\])]`, action: "beep", value: "", enabled: true } },
+    { label: "--More-- 자동으로 넘기기", icon: "ChevronsDown", rule: { pattern: String.raw`--\s?More\s?--`, action: "send", value: " ", enabled: true } },
+  ];
   const renderTrigs = () => {
     trigEl.innerHTML = trigs.length
       ? trigs
@@ -397,11 +487,15 @@ export function openSettings(section?: "update" | "risk" | "shortcuts" | "ai") {
               <input type="checkbox" data-k="enabled" ${t.enabled ? "checked" : ""} title="사용" />
               <input data-k="pattern" class="mono${t.pattern && !safeRe(t.pattern) ? " invalid" : ""}" value="${esc(t.pattern)}" spellcheck="false" placeholder="정규식, 예: \\(yes/no\\)" />
               <select data-k="action"><option value="alert" ${t.action === "alert" ? "selected" : ""}>알림</option><option value="beep" ${t.action === "beep" ? "selected" : ""}>소리</option><option value="send" ${t.action === "send" ? "selected" : ""}>자동 응답</option></select>
-              <input data-k="value" value="${esc(t.value ?? "")}" placeholder="보낼 텍스트 (자동 응답, 예: yes\\n)" ${t.action === "send" ? "" : "disabled"} />
+              <input data-k="value" value="${esc(t.value ?? "")}" placeholder="보낼 텍스트 (자동 응답, 예: yes\\n)" ${t.action === "send" ? "" : "disabled"}${
+                // Spaces only (the --More-- example): a box that looks empty, said in words.
+                t.value && /^ +$/.test(t.value) ? ` title="${esc(`공백 ${t.value.length}칸`)}" class="space-only"` : ""
+              } />
               <button type="button" class="icon-btn" data-del title="삭제">${icon("Trash2", 14)}</button></div>`,
           )
           .join("")
-      : `<p class="muted small">트리거가 없습니다.</p>`;
+      : `<p class="muted small">트리거가 없습니다. 예시를 눌러 추가한 뒤 고쳐 쓸 수 있습니다.</p>
+        <div class="trigger-examples">${TRIGGER_EXAMPLES.map((x, i) => `<button type="button" class="btn btn-sm" data-example="${i}" title="${esc(x.rule.pattern)}">${icon(x.icon, 14)}${x.label}</button>`).join("")}</div>`;
   };
   trigEl.addEventListener("input", (e) => {
     const el = e.target as HTMLInputElement | HTMLSelectElement;
@@ -415,9 +509,21 @@ export function openSettings(section?: "update" | "risk" | "shortcuts" | "ai") {
     } else if (k === "pattern") {
       trigs[i].pattern = el.value;
       el.classList.toggle("invalid", !!el.value && !safeRe(el.value));
-    } else if (k === "value") trigs[i].value = el.value;
+    } else if (k === "value") {
+      trigs[i].value = el.value;
+      const spaces = /^ +$/.test(el.value);
+      el.classList.toggle("space-only", spaces);
+      el.title = spaces ? `공백 ${el.value.length}칸` : "";
+    }
   });
   trigEl.addEventListener("click", (e) => {
+    const example = (e.target as HTMLElement).closest<HTMLElement>("[data-example]");
+    if (example) {
+      trigs.push({ ...TRIGGER_EXAMPLES[Number(example.dataset.example)].rule });
+      renderTrigs();
+      trigEl.querySelector<HTMLInputElement>(".trigger-rule:last-child [data-k=pattern]")?.focus();
+      return;
+    }
     const del = (e.target as HTMLElement).closest("[data-del]");
     if (!del) return;
     trigs.splice(Number(del.closest<HTMLElement>("[data-i]")!.dataset.i), 1);
@@ -456,6 +562,13 @@ export function openSettings(section?: "update" | "risk" | "shortcuts" | "ai") {
   };
   nasSelect.addEventListener("change", showRefused);
   showRefused();
+  // The language is not among them: it applies (and is saved) when picked.
+  const shown = () => {
+    const fields = JSON.parse(formValues(m.root.querySelector("form.settings")!)) as [string, unknown][];
+    return JSON.stringify([fields.filter(([name]) => name !== "uiLanguage"), rules]);
+  };
+  const initial = shown();
+  changed = () => shown() !== initial;
   m.root.querySelector("[data-update-check]")!.addEventListener("click", () => {
     // Check the folder as typed, and keep it.
     updateSettings({

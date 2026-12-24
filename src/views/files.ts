@@ -1,7 +1,7 @@
 // Dual-pane file browser for SFTP and FTP sessions: local disk on the left,
 // remote server on the right, with a transfer queue at the bottom.
 
-import { api, on, openWithDefaultApp, type FileEntry, type TransferProgress } from "../api";
+import { api, on, openWithDefaultApp, revealInExplorer, type FileEntry, type TransferProgress } from "../api";
 import { lacksExecute, modeOf, SCRIPT_NAME, withExecute } from "../remotePerm";
 import { proxyOf } from "../proxy";
 import { writeClipboard } from "../clipboard";
@@ -11,10 +11,10 @@ import { defaultPort, DRAG_FROM_THIS_APP, endpoint, PROTOCOLS, REMOTE_PATHS_DRAG
 import { natural } from "../sessionOrder";
 import { patchSession, reloadCredentials, saveLocal, state as store, takeSavedSession } from "../store";
 import { forgetHostKey } from "../hostKeys";
-import { canOsNotify, choiceDialog, ensureNotifyPermission, confirmDialog, contextMenu, errorText, esc, formatBytes, formatDate, h, markTerms, matchesTerms, modal, osNotify, promptDialog, requestAttention, searchTerms, timestamp, toast, setPressed, type MenuItem } from "../ui";
+import { canOsNotify, choiceDialog, filterClear, ensureNotifyPermission, confirmDialog, contextMenu, errorText, esc, formatBytes, formatDate, h, markTerms, matchesTerms, modal, osNotify, promptDialog, requestAttention, searchTerms, timestamp, toast, setPressed, type MenuItem } from "../ui";
 import { shellQuote } from "../shellQuote";
 import { archiveCommands } from "../archiveCommands";
-import type { StatusInfo, View, ViewState, Workspace } from "../workspace";
+import { STATE_TEXT, type StatusInfo, type View, type ViewState, type Workspace } from "../workspace";
 import type { EditorHost, EditorView } from "./editor";
 import { onLanguageApplied, tr, userText } from "../i18n";
 import { hasPendingDiff, openDiff, pendingTitle, takeForDiff, type DiffSide } from "../diffView";
@@ -328,17 +328,18 @@ class Pane {
          </div>
        </header>
        <div class="pane-path">
-         <input class="path-input" spellcheck="false" />
-         <label class="pane-filter" title="이름으로 거르기">${icon("Search", 13)}<input placeholder="필터" spellcheck="false" /></label>
+         <input class="path-input" spellcheck="false" title="경로를 입력하고 Enter를 누르면 그 폴더로 이동합니다 · Esc: 원래 경로로" />
+         <label class="pane-filter" title="이름으로 거르기">${icon("Search", 13)}<input placeholder="필터" spellcheck="false" />${filterClear()}</label>
          <button class="tool" data-p="hidden" title="숨김 파일(.으로 시작) 표시">${icon("Eye", 15)}</button>
          ${remote ? `<button class="tool" data-p="bookmarks" title="즐겨찾는 폴더">${icon("Star", 15)}</button>` : ""}
        </div>
        <div class="file-head" style="--cols:${remote ? "var(--cols-remote)" : "var(--cols-local)"}">
-         <button data-sort="name">이름</button><button data-sort="size">크기</button>
-         <button data-sort="modified">수정한 날짜</button>${remote ? "<span>권한</span>" : ""}
+         <button data-sort="name" title="누르면 이 열로 정렬 (다시 누르면 반대 순서)">이름</button><button data-sort="size" title="누르면 이 열로 정렬 (다시 누르면 반대 순서)">크기</button>
+         <button data-sort="modified" title="누르면 이 열로 정렬 (다시 누르면 반대 순서)">수정한 날짜</button>${remote ? "<span>권한</span>" : ""}
        </div>
        <div class="file-list" style="--cols:${remote ? "var(--cols-remote)" : "var(--cols-local)"}"></div>
-       <footer class="pane-foot"></footer>`,
+       <footer class="pane-foot"></footer>
+       <div class="drop-hint" aria-hidden="true">${icon(remote ? "Upload" : "Download", 22)}<span>${remote ? "여기에 놓으면 서버로 올립니다" : "여기에 놓으면 내 PC로 내려받습니다"}</span></div>`,
     );
     this.listEl = this.el.querySelector(".file-list")!;
     const redraw = () => {
@@ -401,6 +402,11 @@ class Pane {
   /** `nav`: a step back or forward through the history (others start a new branch). */
   /** True once `path` is the folder shown; false when it could not be read
    * (said) or a later request took its place. */
+  /** The folder shown, as the path box shows it. */
+  private shownPath() {
+    return this.path || (this.side === "local" ? "내 PC (드라이브)" : "/");
+  }
+
   async load(path: string, nav?: "back" | "forward"): Promise<boolean> {
     // "C:" alone means the current folder of drive C to Windows, while joins
     // would put files in C: — always use the drive's root.
@@ -462,7 +468,7 @@ class Pane {
     } catch (err) {
       if (seq !== this.loadSeq) return false;
       toast(errorText(err), "error");
-      this.pathInput.value = this.path;
+      this.pathInput.value = this.shownPath();
       return false;
     } finally {
       if (seq === this.loadSeq) this.requested = null;
@@ -550,7 +556,7 @@ class Pane {
     const shown = new Set(vis.map((e) => e.path));
     for (const p of [...this.selected]) if (!shown.has(p)) this.selected.delete(p);
     if (this.anchor && !shown.has(this.anchor)) this.anchor = null;
-    this.pathInput.value = this.path || (this.side === "local" ? "내 PC (드라이브)" : "/");
+    this.pathInput.value = this.shownPath();
     this.el.querySelector<HTMLButtonElement>('[data-p="back"]')!.disabled = !this.back.length;
     this.el.querySelector<HTMLButtonElement>('[data-p="forward"]')!.disabled = !this.forward.length;
     if (this.side === "remote") setPressed(this.el.querySelector('[data-p="bookmarks"]'), !!this.path && folderBookmarks(this.owner.bookmarkKey).includes(this.path));
@@ -561,7 +567,9 @@ class Pane {
     this.rows = this.sorted(vis);
     this.drawn = null;
     if (!this.rows.length) {
-      this.listEl.innerHTML = `<div class="file-empty">${icon("FolderOpen", 26)}<p>${this.entries.length ? "조건에 맞는 항목이 없습니다" : "빈 폴더입니다"}</p></div>`;
+      // Not empty, only hidden: by the filter (cleared here) or as dotfiles (shown here).
+      const why = !this.entries.length ? "" : this.filter ? `<p>조건에 맞는 항목이 없습니다</p><button type="button" class="btn btn-sm" data-empty-act="filter">${icon("X", 13)}필터 지우기</button>` : `<p>숨김 파일(.으로 시작)만 있습니다</p><button type="button" class="btn btn-sm" data-empty-act="hidden">${icon("Eye", 13)}숨김 파일 보기</button>`;
+      this.listEl.innerHTML = `<div class="file-empty">${icon("FolderOpen", 26)}${why || "<p>빈 폴더입니다</p>"}</div>`;
     } else if (this.rows.length <= VIRTUAL_MIN) {
       this.listEl.innerHTML = this.rows.map((e) => this.rowHtml(e)).join("");
     } else {
@@ -775,7 +783,7 @@ class Pane {
       if (act === "send") {
         const sel = this.selection();
         if (sel.length) this.owner.send(this.side, sel);
-        else toast("먼저 전송할 항목을 선택하세요", "warn");
+        else toast("보낼 파일이나 폴더를 먼저 클릭해 고르세요. 반대쪽 목록으로 끌어다 놓아도 됩니다.", "warn");
       }
     });
     // Typing in the filter re-renders once the keys pause (big folders).
@@ -802,8 +810,17 @@ class Pane {
       this.owner.onHiddenToggled();
     });
     this.pathInput.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") this.load(this.pathInput.value.trim());
-      if (e.key === "Escape") this.pathInput.value = this.path;
+      if (e.key === "Enter") {
+        // The drive list's label is no path: Enter on it reloads the list.
+        const typed = this.pathInput.value.trim();
+        void this.load(typed === this.shownPath() ? this.path : typed);
+      }
+      if (e.key === "Escape") this.pathInput.value = this.shownPath();
+    });
+    // A path typed and left (a click on the list) is not the folder shown:
+    // put back, unless it is the one being opened (Enter).
+    this.pathInput.addEventListener("blur", () => {
+      if (this.requested === null) this.pathInput.value = this.shownPath();
     });
     this.el.querySelectorAll<HTMLElement>("[data-sort]").forEach((b) =>
       b.addEventListener("click", () => {
@@ -814,6 +831,13 @@ class Pane {
       }),
     );
     this.listEl.addEventListener("click", (e) => {
+      const act = (e.target as HTMLElement).closest<HTMLElement>("[data-empty-act]")?.dataset.emptyAct;
+      if (act === "filter") {
+        this.filterInput.value = "";
+        this.filter = "";
+        return this.render();
+      }
+      if (act === "hidden") return this.el.querySelector<HTMLButtonElement>('[data-p="hidden"]')!.click();
       const row = (e.target as HTMLElement).closest<HTMLElement>(".file-row");
       if (row) this.select(row.dataset.path!, e);
       else {
@@ -904,8 +928,36 @@ class Pane {
       } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key) && !e.ctrlKey && !e.altKey && !e.metaKey) {
         e.preventDefault();
         this.moveCursor(e.key, e.shiftKey);
+      } else if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey && (e.key !== " " || this.typing())) {
+        e.preventDefault();
+        this.typeTo(e.key);
       }
     });
+  }
+
+  /** Letters typed on the list: the row whose name starts with them, as in
+   * Explorer; the same letter again goes on to the next one starting with it. */
+  private typed = "";
+  private typedAt = 0;
+  private typing = () => performance.now() - this.typedAt < 800;
+  private typeTo(ch: string) {
+    this.typed = this.typing() ? this.typed + ch.toLowerCase() : ch.toLowerCase();
+    this.typedAt = performance.now();
+    const n = this.rows.length;
+    if (!n) return;
+    const repeat = [...this.typed].every((c) => c === this.typed[0]);
+    const prefix = repeat ? this.typed[0] : this.typed;
+    const at = this.cursor ? this.rows.findIndex((r) => r.path === this.cursor) : -1;
+    // A first or repeated letter: from the row after the cursor, round to the
+    // top; more letters: the cursor's row may already be the one.
+    const from = repeat ? at + 1 : Math.max(0, at);
+    for (let k = 0; k < n; k++) {
+      const i = (from + k) % n;
+      if (!this.rows[i].name.toLowerCase().startsWith(prefix)) continue;
+      this.selected = new Set([this.rows[i].path]);
+      this.anchor = this.rows[i].path;
+      return this.showCursor(i);
+    }
   }
 
   private menu(x: number, y: number, target?: FileEntry) {
@@ -944,6 +996,13 @@ class Pane {
       { label: "경로 복사", icon: "Copy", disabled: !sel.length, action: () => writeClipboard(sel.map((s) => s.path).join("\n")) },
       // "current -> releases/v2": the real folder, or the file's, opened.
       ...(remote && target?.isLink && this.owner.canReadLinks ? [{ label: "링크가 가리키는 곳으로 이동", icon: "CornerDownLeft", action: () => void this.followLink(target) }] : []),
+      this.compareItem(sel),
+      // An image checked against its vendor's published value before it goes up.
+      ...(!remote && target && !target.isDir ? [{ label: "해시 확인 (SHA-256·SHA-512)…", icon: "ShieldCheck", action: () => void import("../fileHash").then((h) => h.openFileHash(target)) }] : []),
+      ...(remote && this.owner.canChmod ? [{ label: "권한 변경…", icon: "LockKeyhole", hint: "chmod", disabled: !sel.length, action: () => this.chmod(sel) }] : []),
+      // What the folder items below act on: the folder clicked, else the one
+      // shown (a file's right-click too), named over them.
+      ...(cdTarget ? ["-" as const, { label: cdTarget.split(/[\\/]/).filter(Boolean).pop() || cdTarget, icon: "Folder", heading: true, userLabel: true }] : []),
       // The folder clicked, else the one shown: which subfolder takes the space.
       // Not on the list of drives (no folder open): that would be every disk.
       { label: "하위 폴더에서 이름으로 찾기…", icon: "Search", disabled: !target?.isDir && !this.path, action: () => void this.findByName(target?.isDir ? target.path : this.path) },
@@ -961,13 +1020,10 @@ class Pane {
         ? [{ label: "하위 폴더에서 내용 찾기 (grep)…", icon: "FileSearch", disabled: !target?.isDir && !this.path, action: () => void this.grepIn(target?.isDir ? target.path : this.path) }]
         : []),
       { label: "폴더 크기 계산", icon: "HardDrive", disabled: !target?.isDir && !this.path, action: () => this.folderSize(target?.isDir ? target : { name: this.path.split(/[\\/]/).filter(Boolean).pop() || this.path, path: this.path, isDir: true, isLink: false, size: 0, modified: null, perm: null }) },
-      this.compareItem(sel),
-      // An image checked against its vendor's published value before it goes up.
-      ...(!remote && target && !target.isDir ? [{ label: "해시 확인 (SHA-256·SHA-512)…", icon: "ShieldCheck", action: () => void import("../fileHash").then((h) => h.openFileHash(target)) }] : []),
       ...(term?.cdTo && cdTarget
         ? [{ label: "터미널에서 이 폴더로 이동 (cd)", icon: "SquareTerminal", hint: cdTarget.split("/").filter(Boolean).pop() || "/", userHint: true, action: () => term.cdTo?.(cdTarget) }]
         : []),
-      ...(remote && this.owner.canChmod ? [{ label: "권한 변경…", icon: "LockKeyhole", hint: "chmod", disabled: !sel.length, action: () => this.chmod(sel) }] : []),
+      "-",
       { label: "새 폴더", icon: "FolderPlus", action: () => this.mkdir() },
       ...(remote ? [{ label: "새 파일", icon: "FilePlus", hint: "편집기로 열기", action: () => void this.newFile() }] : []),
       { label: "새로 고침", icon: "RefreshCw", hint: keyHint("files.refresh"), action: () => this.refresh() },
@@ -1172,7 +1228,7 @@ class Pane {
    * walkFind. A result opens its folder with the name in the filter (the
    * editor for a text file is one double-click away there). */
   private async findByName(folder: string) {
-    const res = await promptDialog({ title: "이름으로 찾기", label: "찾을 이름 (일부만 써도 되고, 여러 낱말이면 모두 포함)", icon: "Search", confirm: "찾기 시작" });
+    const res = await promptDialog({ title: "이름으로 찾기", label: "찾을 이름 (일부만 써도 되고, 여러 낱말이면 모두 포함)", icon: "Search", confirm: "찾기 시작", validate: (v) => (searchTerms(v).length ? null : "찾을 이름을 입력하세요") });
     const terms = searchTerms(res?.value ?? "");
     if (!terms.length) return;
     await this.walkFind(folder, {
@@ -1472,12 +1528,31 @@ class Pane {
     else await api.remoteOp(this.owner.remoteId, op, path, target, isDir);
   }
 
+  /** What is wrong with a name for a new or renamed entry in this folder, or
+   * null. Asked in the naming dialog (which stays open with what was typed)
+   * and once more when it closes (the listing may have changed meanwhile).
+   * `self`: the entry renamed, whose own name is no clash. */
+  private nameProblem(name: string, self?: FileEntry): string | null {
+    if (!name) return "이름을 입력하세요";
+    if (name === "." || name === ".." || name.includes("/") || /[\x00-\x1f]/.test(name)) return "쓸 수 없는 이름입니다";
+    if (this.side === "local" && !isSafeLocalName(name)) return "Windows에서 쓸 수 없는 이름입니다";
+    // Never onto another entry: Windows names ignore case, and so may an FTP
+    // server's (it may be a Windows one).
+    const fold = this.side === "local" || this.owner.isFtp;
+    const key = (n: string) => (fold ? n.toLowerCase() : n);
+    if (this.entries.some((e) => e.path !== self?.path && key(e.name) === key(name))) return `같은 이름(${userText(name)})이 이미 있습니다`;
+    return null;
+  }
+
   private async mkdir() {
     if (this.side === "local" && !this.path) return toast("드라이브 목록에는 폴더를 만들 수 없습니다", "warn");
-    const res = await promptDialog({ title: "새 폴더", label: "폴더 이름", icon: "FolderPlus", confirm: "만들기" });
-    if (!res?.value.trim()) return;
+    const res = await promptDialog({ title: "새 폴더", label: "폴더 이름", icon: "FolderPlus", confirm: "만들기", validate: (v) => this.nameProblem(v.trim()) });
+    const name = res?.value.trim();
+    if (!name) return;
+    const problem = this.nameProblem(name);
+    if (problem) return toast(problem, "warn");
     try {
-      await this.op("mkdir", this.join(this.path, res.value.trim()));
+      await this.op("mkdir", this.join(this.path, name));
       await this.refresh();
     } catch (err) {
       toast(errorText(err), "error");
@@ -1487,13 +1562,11 @@ class Pane {
   /** An empty file on the server, then opened in the built-in editor. The
    * server creates it only while the name is free: it never overwrites. */
   private async newFile() {
-    const res = await promptDialog({ title: "새 파일", label: "파일 이름", icon: "FilePlus", confirm: "만들기" });
+    const res = await promptDialog({ title: "새 파일", label: "파일 이름", icon: "FilePlus", confirm: "만들기", validate: (v) => this.nameProblem(v.trim()) });
     const name = res?.value.trim();
     if (!name) return;
-    if (name === "." || name === ".." || name.includes("/") || /[\x00-\x1f]/.test(name)) return toast("쓸 수 없는 이름입니다", "warn");
-    // An FTP server may be a Windows one, where names ignore case.
-    const key = (n: string) => (this.owner.isFtp ? n.toLowerCase() : n);
-    if (this.entries.some((e) => key(e.name) === key(name))) return toast(`같은 이름(${userText(name)})이 이미 있습니다`, "warn");
+    const problem = this.nameProblem(name);
+    if (problem) return toast(problem, "warn");
     const path = this.join(this.path, name);
     try {
       await this.op("newfile", path);
@@ -1511,15 +1584,13 @@ class Pane {
 
   private async rename(entry: FileEntry) {
     if (this.inDriveList()) return toast("드라이브는 이름을 바꿀 수 없습니다", "warn");
-    const res = await promptDialog({ title: "이름 바꾸기", label: "새 이름", value: entry.name, confirm: "바꾸기" });
+    // Its own name unchanged closes the dialog with nothing to do.
+    const problemOf = (name: string) => (name === entry.name ? null : this.nameProblem(name, entry));
+    const res = await promptDialog({ title: "이름 바꾸기", label: "새 이름", value: entry.name, confirm: "바꾸기", validate: (v) => problemOf(v.trim()) });
     const name = res?.value.trim();
     if (!name || name === entry.name) return;
-    if (this.side === "local" && !isSafeLocalName(name)) return toast("Windows에서 쓸 수 없는 이름입니다", "warn");
-    // Never replace another entry by renaming onto it (Windows names ignore
-    // case, but renaming a file to a different case of its own name is fine).
-    const key = (n: string) => (this.side === "local" ? n.toLowerCase() : n);
-    if (this.entries.some((e) => e.path !== entry.path && key(e.name) === key(name)))
-      return toast(`같은 이름(${userText(name)})이 이미 있습니다`, "warn");
+    const problem = problemOf(name);
+    if (problem) return toast(problem, "warn");
     try {
       await this.op("rename", entry.path, this.join(this.parent(entry.path), name));
       await this.refresh();
@@ -1849,14 +1920,15 @@ export class FilesView implements View, EditorHost {
          <span class="view-state" data-state></span>
          <div class="editing" hidden></div>
          <div class="view-actions">
-           <button class="tool" data-act="reconnect" title="다시 연결">${icon("RotateCw", 15)}</button>
+           <button class="tool" data-act="reconnect" title="다시 연결">${icon("RotateCw", 15)}<span class="minor">다시 연결</span></button>
          </div>
        </div>
        <div class="panes"></div>
        <section class="transfers collapsed">
-         <header><button class="transfers-toggle">${icon("ChevronRight", 14)}<span>전송</span><b data-count>0</b></button>
-           <button class="tool" data-clear title="완료된 항목 지우기">${icon("Eraser", 14)}</button></header>
+         <header><button class="transfers-toggle" title="올리기·내려받기 목록 펼치기·접기" aria-expanded="false">${icon("ChevronRight", 14)}<span>전송</span><b data-count>0</b></button>
+           <button class="tool" data-clear title="완료된 항목 지우기">${icon("Eraser", 14)}<span>완료된 항목 지우기</span></button></header>
          <div class="transfer-list"></div>
+         <p class="transfer-empty">아직 전송한 파일이 없습니다. 파일을 골라 업로드·다운로드를 누르거나, 반대쪽 목록으로 끌어다 놓으세요.</p>
        </section>
        <div class="view-overlay" hidden></div>`,
     );
@@ -1881,18 +1953,27 @@ export class FilesView implements View, EditorHost {
     panes.append(this.localPane.el, this.remotePane.el);
     this.jobsEl = this.el.querySelector(".transfer-list")!;
     this.jobsEl.addEventListener("click", (e) => {
-      const btn = (e.target as HTMLElement).closest("[data-cancel]");
-      const id = btn?.closest<HTMLElement>("[data-job]")?.dataset.job;
-      if (id) this.cancelJob(id);
+      const t = e.target as HTMLElement;
+      const id = t.closest<HTMLElement>("[data-job]")?.dataset.job;
+      if (!id) return;
+      if (t.closest("[data-cancel]")) return this.cancelJob(id);
+      const j = this.queue.find((x) => x.id === id);
+      if (j && t.closest("[data-open]")) openWithDefaultApp(j.dest).catch((err) => toast(errorText(err), "error"));
+      else if (j && t.closest("[data-reveal]")) revealInExplorer(j.dest).catch((err) => toast(errorText(err), "error"));
+    });
+    // A downloaded file's row, double-clicked: the file opened.
+    this.jobsEl.addEventListener("dblclick", (e) => {
+      const t = e.target as HTMLElement;
+      if (t.closest("button")) return;
+      const j = this.queue.find((x) => x.id === t.closest<HTMLElement>("[data-job]")?.dataset.job);
+      if (j?.status === "done" && j.direction === "download" && !j.isDir) openWithDefaultApp(j.dest).catch((err) => toast(errorText(err), "error"));
     });
     this.overlay = this.el.querySelector(".view-overlay")!;
     // The saved session's notes, while it has any (sessionNotes.ts).
     this.notes = notesButton(session.id, (s) => this.ws.editHandler?.(s));
     this.el.querySelector(".view-actions")!.prepend(this.notes.el);
     this.el.querySelector('[data-act="reconnect"]')!.addEventListener("click", () => this.reconnect());
-    this.el.querySelector(".transfers-toggle")!.addEventListener("click", () =>
-      this.el.querySelector(".transfers")!.classList.toggle("collapsed"),
-    );
+    this.el.querySelector(".transfers-toggle")!.addEventListener("click", () => this.showTransfers(this.el.querySelector(".transfers")!.classList.contains("collapsed")));
     this.el.querySelector("[data-clear]")!.addEventListener("click", () => {
       this.queue = this.queue.filter((j) => {
         const keep = j.status === "queued" || j.status === "running";
@@ -2221,6 +2302,7 @@ export class FilesView implements View, EditorHost {
       endpoint: endpoint(this.session),
       state: this.state,
       detail: running ? `전송 대기 ${running}건` : userText(this.remotePane.path),
+      detailTip: running ? "아직 끝나지 않은 전송" : "원격 서버에서 보고 있는 폴더",
     };
   }
 
@@ -2247,9 +2329,9 @@ export class FilesView implements View, EditorHost {
 
   private setState(s: ViewState) {
     this.state = s;
-    const label: Record<ViewState, string> = { connecting: "연결 중", connected: "연결됨", closed: "끊김", error: "오류" };
     const el = this.el.querySelector<HTMLElement>("[data-state]")!;
-    el.textContent = label[s];
+    // The same word as the status bar's (it said "끊김" here, "종료됨" there).
+    el.textContent = STATE_TEXT[s];
     el.dataset.state = s;
     this.ws.changed();
   }
@@ -2362,7 +2444,7 @@ export class FilesView implements View, EditorHost {
         icon: "ShieldCheck",
         message: `<b data-i18n-skip>${esc(this.session.host)}</b> 서버의 호스트 키를 아직 신뢰한 적이 없습니다.<br><br>
           지문: <code class="fp">${esc(fp)}</code><br><br>
-          서버 관리자가 알려 준 지문과 같은지 확인한 다음 신뢰하세요. 신뢰하면 <code>~/.ssh/known_hosts</code>에 기록됩니다.`,
+          서버 관리자가 알려 준 지문과 같은지 확인한 다음 신뢰하세요. 신뢰하면 <code>~/.ssh/known_hosts</code>에 기록됩니다.<br><br><span class="first-hint">이 서버에 처음 연결한다면 이 창이 뜨는 것이 정상입니다. 전에 연결하던 서버인데 이 창이 뜨면 연결하지 말고 관리자에게 확인하세요.</span>`,
         confirm: "신뢰하고 연결",
       });
       // Only a key with exactly this fingerprint will be trusted on reconnect.
@@ -2691,7 +2773,7 @@ export class FilesView implements View, EditorHost {
       this.jobsEl.prepend(job.el);
       this.renderJob(job);
     }
-    this.el.querySelector(".transfers")!.classList.remove("collapsed");
+    this.showTransfers(true);
     this.updateCount();
     if (to === "remote") void this.warnScriptLineEnds(entries);
     // The "finished" notice (see pump) needs the permission, asked from a
@@ -2903,7 +2985,13 @@ export class FilesView implements View, EditorHost {
         <div class="job-main"><div class="job-name"><span data-i18n-skip>${esc(j.name)}</span>${j.isDir ? " (폴더)" : ""}</div>
           <div class="job-bar"><i></i></div>
           <div class="job-status"></div></div>
-        ${j.status === "running" || j.status === "queued" ? `<button class="tool" data-cancel title="취소">${icon("X", 14)}</button>` : ""}`;
+        ${j.status === "running" || j.status === "queued" ? `<button class="tool" data-cancel title="취소">${icon("X", 14)}</button>` : ""}
+        ${
+          // A download that arrived: the file opened, or shown where it was saved.
+          j.status === "done" && j.direction === "download"
+            ? `${j.isDir ? "" : `<button class="tool" data-open>${icon("ExternalLink", 14)}<span>열기</span></button>`}<button class="tool" data-reveal>${icon("FolderOpen", 14)}<span>탐색기에서 보기</span></button>`
+            : ""
+        }`;
     }
     j.el.querySelector<HTMLElement>(".job-bar i")!.style.width = `${pct}%`;
     j.el.querySelector(".job-status")!.textContent = statusText[j.status];
@@ -2925,6 +3013,12 @@ export class FilesView implements View, EditorHost {
       j.requeue = false;
       api.transferCancel(j.id);
     }
+  }
+
+  /** The transfer list open or folded, its toggle saying which. */
+  private showTransfers(open: boolean) {
+    this.el.querySelector(".transfers")!.classList.toggle("collapsed", !open);
+    this.el.querySelector(".transfers-toggle")!.setAttribute("aria-expanded", String(open));
   }
 
   private updateCount() {

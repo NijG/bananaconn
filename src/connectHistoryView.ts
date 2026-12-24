@@ -35,7 +35,7 @@ function facts(s: Session, r: ConnectRecord) {
     s,
     r,
     how: r.how ? ENDED[r.how] : "연결되어 있음",
-    long: r.how === "failed" || r.how === "unknown" ? "" : ((ms: number) => (ms < 60000 ? "1분 미만" : elapsedText(ms)))((r.end ?? Date.now()) - r.at),
+    long: r.how === "failed" || r.how === "unknown" ? "" : elapsedText((r.end ?? Date.now()) - r.at),
     proto: PROTOCOLS[r.protocol as Session["protocol"]]?.label ?? r.protocol,
   };
 }
@@ -79,8 +79,8 @@ export function openConnectHistory(one?: Session, connect?: (s: Session) => void
    * durations ("3시간 5분"). Connections at the same time count each. */
   const totalOf = (list: typeof rows) => {
     const ms = list.reduce((sum, { r }) => (r.how === "failed" || r.how === "unknown" ? sum : sum + Math.max(0, (r.end ?? Date.now()) - r.at)), 0);
-    // None at all ("문제만": never connected) is "0분", not "under a minute".
-    return ms > 0 && ms < 60000 ? "1분 미만" : elapsedText(ms);
+    // None at all ("문제만": never connected) is "0분", not "under a minute" (elapsedText).
+    return elapsedText(ms);
   };
   const totalHtml = (list: typeof rows) => `<span>연결 시간 합계</span> <b data-total>${esc(totalOf(list))}</b>`;
   const m = modal({
@@ -89,7 +89,10 @@ export function openConnectHistory(one?: Session, connect?: (s: Session) => void
     width: one ? 520 : 640,
     body: `<p class="muted small">${head}${failed ? ` · 연결하지 못함 ${failed}번` : ""} · <span data-total-box>${totalHtml(rows)}</span></p>${tools}
       <div class="history-wrap"><table class="reach-table history-table"><thead><tr><th>연결 시각</th>${named ? "<th>이름</th>" : ""}<th>연결 시간</th><th>결과</th><th>방식</th></tr></thead><tbody>${body}</tbody></table></div>
-      <p class="muted small">이 PC에만 세션마다 최근 20번까지 남습니다. 로그인 정보는 남기지 않습니다.</p>`,
+      <p class="muted small">${
+        // Said where it is read, not only in a tooltip over the whole table.
+        connect ? "<span>행을 더블클릭하면 그 세션에 다시 연결합니다.</span> " : ""
+      }<span>이 PC에만 세션마다 최근 20번까지 남습니다. 로그인 정보는 남기지 않습니다.</span></p>`,
     footer: `${one ? `<button class="btn" data-clear>기록 지우기</button>` : ""}<button class="btn" data-copy>${icon("Table", 14)}표로 복사</button><button class="btn btn-primary" data-close>닫기</button>`,
   });
   // For a work log or a fault report: tab-separated with a header row in the
@@ -98,7 +101,6 @@ export function openConnectHistory(one?: Session, connect?: (s: Session) => void
   // A row double-clicked connects to its session again, as the session list's does
   // (a session deleted since is gone: nothing to connect to).
   if (connect) {
-    m.root.querySelector(".history-wrap")!.setAttribute("title", "행을 더블클릭하면 그 세션에 연결합니다");
     m.root.querySelector("tbody")!.addEventListener("dblclick", (e) => {
       const id = (e.target as HTMLElement).closest<HTMLElement>("[data-sid]")?.dataset.sid;
       const s = id ? state.sessions.find((x) => x.id === id) : undefined;

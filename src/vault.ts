@@ -6,7 +6,7 @@ import { api, pickOpenFile, type Credential, type ImportKeyKind } from "./api";
 import { clearSecretLater, writeClipboard } from "./clipboard";
 import { icon } from "./icons";
 import { detachCredential, reloadCredentials, state, usesCredential } from "./store";
-import { confirmDialog, confirmDiscard, errorText, esc, formValues, h, listKeys, markTerms, matchesTerms, modal, searchTerms, toast } from "./ui";
+import { confirmDialog, confirmDiscard, errorText, esc, flagField, formValues, h, listKeys, tabArrows, markTerms, matchesTerms, modal, searchTerms, toast } from "./ui";
 import { userText } from "./i18nTables";
 
 /** A strong random password: at least one upper, lower, digit and symbol, the
@@ -103,7 +103,7 @@ export function openVault(): Promise<void> {
       title: "자격 증명 보관함",
       icon: "KeyRound",
       width: 780,
-      body: `<div class="vault">
+      body: `<div class="vault vault-creds">
           <aside class="vault-list">
             <button class="btn btn-primary btn-block" data-new>${icon("Plus", 14)}새 자격 증명</button>
             <input type="search" class="list-search" placeholder="이름·사용자 검색" spellcheck="false" autocomplete="off" />
@@ -200,8 +200,8 @@ export function openVault(): Promise<void> {
       const stored = !isNew && !!saved?.hasSecret && saved.kind === c.kind;
       detailEl.innerHTML = `<form class="form" autocomplete="off">
           <div class="seg" role="tablist">
-            <button type="button" data-kind="password" class="${!isKey ? "on" : ""}">${icon("Lock", 14)}비밀번호</button>
-            <button type="button" data-kind="key" class="${isKey ? "on" : ""}">${icon("Key", 14)}SSH 키</button>
+            <button type="button" role="tab" aria-selected="${!isKey}" data-kind="password" class="${!isKey ? "on" : ""}">${icon("Lock", 14)}비밀번호</button>
+            <button type="button" role="tab" aria-selected="${isKey}" data-kind="key" class="${isKey ? "on" : ""}">${icon("Key", 14)}SSH 키</button>
           </div>
           <label class="field"><span>이름</span><input name="name" value="${esc(c.name)}" placeholder="예: 운영 서버 root" /></label>
           <label class="field"><span>사용자 이름</span><input name="username" value="${esc(c.username)}" spellcheck="false" /></label>
@@ -220,7 +220,7 @@ export function openVault(): Promise<void> {
                    <div class="inline">
                      <input name="secret" type="password" placeholder="${stored ? "바꾸려면 새로 입력" : "비밀번호"}" />
                      <button type="button" class="icon-btn" data-reveal title="비밀번호 보기/숨기기">${icon("Eye", 14)}</button>
-                     <select name="pwlen" title="비밀번호 길이">${[12, 16, 20, 24, 32].map((n) => `<option value="${n}"${n === 20 ? " selected" : ""}>${n}</option>`).join("")}</select>
+                     <select name="pwlen" title="생성할 비밀번호 길이">${[12, 16, 20, 24, 32].map((n) => `<option value="${n}"${n === 20 ? " selected" : ""}>${n}자</option>`).join("")}</select>
                      <button type="button" class="btn" data-genpass title="강력한 비밀번호를 만들어 넣고 복사합니다">${icon("Sparkles", 14)}생성</button>
                    </div></label>`
           }
@@ -240,12 +240,15 @@ export function openVault(): Promise<void> {
         username: field("username")!.value.trim(),
         keyPath: isKey ? field("keyPath")!.value.trim() || null : null,
       });
+      tabArrows(detailEl.querySelector<HTMLElement>("[role=tablist]")!);
       detailEl.querySelectorAll<HTMLElement>("[data-kind]").forEach((b) =>
         b.addEventListener("click", () => {
           const next = { ...current(), kind: b.dataset.kind as Credential["kind"] };
           if (draft) draft = next;
           else edited = next;
           renderDetail();
+          // The form is drawn anew: the focus stays on the kind chosen (← → go on from it).
+          detailEl.querySelector<HTMLElement>("[role=tab][aria-selected=true]")?.focus();
         }),
       );
       if (isKey) {
@@ -345,7 +348,16 @@ export function openVault(): Promise<void> {
         e.preventDefault();
         const secret = field("secret")?.value ?? "";
         const cred = current();
-        if (isKey && !cred.keyPath) return toast("개인 키 파일을 지정하세요", "warn");
+        if (isKey && !cred.keyPath) {
+          flagField(field("keyPath"));
+          return toast("개인 키 파일을 지정하세요", "warn");
+        }
+        // A new password entry with neither: nothing to sign in with (it was
+        // added as a blank "이름 없음").
+        if (!isKey && isNew && !cred.username && !secret) {
+          flagField(field("username"));
+          return toast("사용자 이름이나 비밀번호를 입력하세요", "warn");
+        }
         try {
           const saved = await api.vaultSave(cred, secret ? secret : null);
           await reloadCredentials();
@@ -421,13 +433,16 @@ export function openVault(): Promise<void> {
 
 async function generateKey(cred: Credential, done: (path: string, passphrase: string) => void) {
   const dir = await api.vaultDefaultKeyDir();
-  const base = (cred.name || "bananaconn").replace(/[^\w.-]+/g, "_").toLowerCase();
+  // A file name of the name's letters and digits; a Korean name ("운영 서버 키")
+  // has none and came out as "_": the user name then, or the app's.
+  const fileName = (s: string) => s.replace(/[^\w.-]+/g, "_").toLowerCase();
+  const base = [cred.name, cred.username].map(fileName).find((s) => /[a-z0-9]/.test(s)) ?? "bananaconn";
   const m = modal({
     title: "새 SSH 키 만들기",
     icon: "Sparkles",
     width: 520,
     body: `<form class="form" autocomplete="off">
-        <div class="seg"><button type="button" class="on" data-t="ed25519">Ed25519 (권장)</button><button type="button" data-t="rsa">RSA 4096</button></div>
+        <div class="field"><span>키 종류</span><div class="seg" role="radiogroup" aria-label="키 종류"><button type="button" role="radio" aria-checked="true" class="on" data-t="ed25519">Ed25519 (권장)</button><button type="button" role="radio" aria-checked="false" data-t="rsa">RSA 4096 (오래된 서버용)</button></div></div>
         <label class="field"><span>저장 위치</span><input name="path" value="${esc(`${dir}\\${base}`)}" spellcheck="false" /></label>
         <label class="field"><span>키 암호 (선택)</span><input name="pass" type="password" placeholder="비워 두면 암호 없이 생성" /></label>
         <label class="field"><span>설명 (comment)</span><input name="comment" value="${esc(cred.username ? `${cred.username}@bananaconn` : "bananaconn")}" /></label>
@@ -438,11 +453,19 @@ async function generateKey(cred: Credential, done: (path: string, passphrase: st
   m.root.querySelectorAll<HTMLElement>("[data-t]").forEach((b) =>
     b.addEventListener("click", () => {
       type = b.dataset.t!;
-      m.root.querySelectorAll("[data-t]").forEach((x) => x.classList.toggle("on", x === b));
+      m.root.querySelectorAll("[data-t]").forEach((x) => {
+        x.classList.toggle("on", x === b);
+        x.setAttribute("aria-checked", String(x === b));
+      });
     }),
   );
+  tabArrows(m.root.querySelector<HTMLElement>("[role=radiogroup]")!);
   m.root.querySelector("[data-go]")!.addEventListener("click", async () => {
     const get = (n: string) => m.root.querySelector<HTMLInputElement>(`[name=${n}]`)!.value;
+    if (!get("path").trim()) {
+      flagField(m.root.querySelector<HTMLInputElement>("[name=path]"));
+      return toast("저장 위치를 입력하세요", "warn");
+    }
     try {
       await api.vaultGenerateKey(get("path"), type, get("pass"), get("comment"));
       toast("키를 만들었습니다. 저장을 누른 뒤 공개 키를 서버에 등록하세요.", "success");

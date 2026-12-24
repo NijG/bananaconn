@@ -18,7 +18,7 @@ import { pinSessions, state, subscribe } from "./store";
 import { copyAddresses } from "./clipboard";
 
 /** The shortcuts the home screen lists (their current keys). */
-const HOME_KEYS = ["app.newSession", "app.quickConnect", "tab.next", "tab.close", "term.find", "app.toggleSidebar"];
+const HOME_KEYS = ["app.commandPalette", "app.newSession", "app.quickConnect", "tab.next", "tab.close", "term.find", "app.toggleSidebar", "app.settings"];
 import { contextMenu, esc, relativeTime } from "./ui";
 import { natural } from "./sessionOrder";
 import { clearDeviceAlert, deviceAlert, deviceAlertAt, onDeviceAlerts } from "./deviceAlerts";
@@ -30,7 +30,10 @@ import { openConnectHistory } from "./connectHistoryView";
 /** `failed`: its last connection attempt never connected (connectLog.ts). */
 function sessionButton(s: Session, aside: string, alert?: string, failed = false): string {
   const info = PROTOCOLS[s.protocol];
-  return `<button class="recent-item${alert ? " alerted" : ""}" data-id="${s.id}" style="--proto:${info.color}"${alert ? ` title="${esc(alert)}"` : ""}>
+  // What a click does, and the menu a right click has (edit, copy, pin);
+  // a device's alert in its place, which is what matters then.
+  const tip = alert ?? "누르면 연결합니다 · 마우스 오른쪽 버튼: 세션 편집·주소 복사·홈 화면에 고정";
+  return `<button class="recent-item${alert ? " alerted" : ""}" data-id="${s.id}" style="--proto:${info.color}" title="${esc(tip)}">
     <span class="proto-ico">${icon(info.icon, 16)}</span>
     <span class="ri-text" data-i18n-skip><b>${esc(s.name)}</b><small>${esc(endpoint(s))}</small></span>
     ${failed ? `<span class="ri-fail" title="마지막 연결 시도에서 연결하지 못했습니다">연결하지 못함</span>` : ""}${aside ? `<span class="ri-time">${aside}</span>` : ""}${alert ? `<span class="ri-alert">${icon("TriangleAlert", 14)}</span>` : ""}</button>`;
@@ -57,7 +60,7 @@ export function mountHome(
         </header>
         <section>
           <h3>새 연결</h3>
-          <p class="muted small home-quick-hint">맨 위 주소창에 user@host 를 입력하면 바로 연결됩니다. 아니면 아래에서 고르세요.</p>
+          <p class="muted small home-quick-hint">${esc(bindings("app.quickConnect")[0] ? `맨 위 빠른 연결 칸(${bindings("app.quickConnect")[0]})에 user@host나 저장한 세션 이름을 입력하면 바로 연결됩니다. 아니면 아래에서 고르세요.` : "맨 위 빠른 연결 칸에 user@host나 저장한 세션 이름을 입력하면 바로 연결됩니다. 아니면 아래에서 고르세요.")}</p>
           ${PROTO_GROUPS.map(
             (grp) => `<div class="proto-group"><h4 class="proto-group-title">${grp.label}</h4>
             <div class="proto-cards">${grp.protos
@@ -100,7 +103,12 @@ export function mountHome(
             <dl class="keys">${HOME_KEYS.map((id) => {
               const keys = bindings(id);
               const label = ACTIONS.find((a) => a.id === id)?.label ?? id;
-              return keys.length ? `<dt>${keys.map((k) => k.split("+").map((p) => `<kbd>${esc(p)}</kbd>`).join("+")).join(" · ")}</dt><dd>${esc(label)}</dd>` : "";
+              // The first key only: a second one ("Ctrl+F4 · Ctrl+Shift+W") widened the
+              // key column until each name broke over three lines. All are in its title
+              // and in the shortcut settings.
+              return keys.length
+                ? `<dt${keys.length > 1 ? ` title="${esc(keys.join(" · "))}" data-i18n-skip` : ""}>${keys[0].split("+").map((p) => `<kbd>${esc(p)}</kbd>`).join("+")}</dt><dd>${esc(label)}</dd>`
+                : "";
             }).join("")}</dl>
             <div class="row"><button class="btn" data-shortcuts>${icon("Keyboard", 14)}단축키 설정</button>
               <button class="btn" data-vault title="비밀번호·키를 안전하게 저장해 두고 접속할 때 다시 쓰기">${icon("KeyRound", 14)}자격 증명 보관함</button></div>

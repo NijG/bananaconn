@@ -9,7 +9,8 @@ import { endpoint, PROTOCOLS, type Session } from "../model";
 import { patchSession, reloadCredentials, takeSavedSession } from "../store";
 import { confirmDialog, errorText, esc, h, modal, toast, setPressed } from "../ui";
 import { notesButton } from "../sessionNotes";
-import type { StatusInfo, View, ViewState, Workspace } from "../workspace";
+import { editSessionButton } from "./editAfterFail";
+import { STATE_TEXT, type StatusInfo, type View, type ViewState, type Workspace } from "../workspace";
 import { GatewayLink } from "../tunnels";
 import { desktopHost, ViewAi } from "../ai/viewAi";
 import { tr } from "../i18n";
@@ -74,16 +75,16 @@ export class RdpView implements View {
          <span class="view-state" data-state></span>
          <span class="rdp-clip" data-clip hidden></span>
          <div class="view-actions">
-           <button class="tool" data-act="cad" title="Ctrl+Alt+Del 보내기">${icon("Keyboard", 15)}<span>Ctrl+Alt+Del</span></button>
-           <button class="tool" data-act="win" title="Windows 키 보내기">${icon("AppWindow", 15)}<span>Win</span></button>
-           <button class="tool" data-act="type" title="내 클립보드의 텍스트를 원격에 입력">${icon("ClipboardType", 15)}<span>클립보드 입력</span></button>
+           <button class="tool" data-act="cad" data-live title="Ctrl+Alt+Del 보내기">${icon("Keyboard", 15)}<span>Ctrl+Alt+Del</span></button>
+           <button class="tool" data-act="win" data-live title="Windows 키 보내기">${icon("AppWindow", 15)}<span>Win</span></button>
+           <button class="tool" data-act="type" data-live title="내 클립보드의 텍스트를 원격에 입력">${icon("ClipboardType", 15)}<span>클립보드 입력</span></button>
            <button class="tool clip-state" data-act="clipdiag" title="클립보드 공유 상태 (누르면 진단 기록)">${icon("ClipboardPaste", 15)}<span data-clip-label>클립보드: 준비 중</span></button>
-           <button class="tool" data-act="keytest" title="누른 키가 원격에 어떻게 전달되는지 보기 (문제 확인용)">${icon("Keyboard", 15)}<span>키 확인</span></button>
+           <button class="tool" data-act="keytest" title="누른 키가 원격에 어떻게 전달되는지 보기 (문제 확인용)">${icon("SearchCode", 15)}<span class="minor">키 확인</span></button>
            <span class="tool-sep"></span>
-           <button class="tool" data-act="fit" title="창에 맞추기 / 실제 크기">${icon("Maximize2", 15)}<span>맞춤</span></button>
+           <button class="tool" data-act="fit">${icon("Maximize2", 15)}<span>맞춤</span></button>
            <button class="tool" data-act="external" title="Windows 원격 데스크톱(mstsc)으로 열기">${icon("ExternalLink", 15)}</button>
            <button class="tool" data-act="ai" title="AI: 화면 설명·캡처·대화">${icon("Sparkles", 15)}<span>AI</span></button>
-           <button class="tool" data-act="reconnect" title="다시 연결">${icon("RotateCw", 15)}</button>
+           <button class="tool" data-act="reconnect" title="다시 연결">${icon("RotateCw", 15)}<span class="minor">다시 연결</span></button>
          </div>
        </div>
        <div class="rdp-screen"><canvas tabindex="0"></canvas></div>
@@ -144,6 +145,7 @@ export class RdpView implements View {
       endpoint: endpoint(this.session),
       state: this.state,
       detail: this.desktop.w ? `${this.desktop.w}×${this.desktop.h}` : undefined,
+      detailTip: "원격 화면 해상도",
     };
   }
 
@@ -369,7 +371,7 @@ export class RdpView implements View {
            서버에서 인증서를 교체한 것이 확실할 때만 계속하세요.`
         : `<b data-i18n-skip>${esc(this.session.host)}</b> 서버의 인증서를 아직 신뢰한 적이 없습니다.<br><br>
            공개 키 지문: <code class="fp">${esc(fingerprint)}</code><br><br>
-           서버 관리자가 알려 준 지문과 같은지 확인하세요. 신뢰하면 다음부터는 묻지 않습니다.`,
+           서버 관리자가 알려 준 지문과 같은지 확인하세요. 신뢰하면 다음부터는 묻지 않습니다.<br><br><span class="first-hint">이 서버에 처음 연결한다면 이 창이 뜨는 것이 정상입니다. 전에 연결하던 서버인데 이 창이 뜨면 연결하지 말고 관리자에게 확인하세요.</span>`,
       confirm: changed ? "새 인증서 신뢰" : "신뢰하고 연결",
     });
     api.rdpCert(this.id, ok).catch((err) => this.fail(`인증서를 저장하지 못해 연결을 중단했습니다: ${errorText(err)}`));
@@ -377,15 +379,23 @@ export class RdpView implements View {
 
   private askCredentials(retry: boolean, detail = "") {
     let submitted = false;
+    // Which computer asks: with several opened at once (a folder's "모두
+    // 연결"), each prompt says whose it is.
+    const { name, host, port } = this.session;
+    const address = `${host}${port && port !== PROTOCOLS.rdp.port ? `:${port}` : ""}`;
+    const target = name && name !== address && name !== endpoint(this.session) ? `${name} · ${address}` : address;
+    // A quick connection is no saved session to put the credential on.
+    const quick = this.session.id.startsWith("quick-");
     const m = modal({
       title: retry ? "로그인하지 못했습니다" : "원격 데스크톱 로그인",
       icon: "KeyRound",
       body: `<form class="form" autocomplete="off">
+          <p class="login-target">${icon("Monitor", 15)}<span data-i18n-skip>${esc(target)}</span></p>
           ${retry ? `<p class="modal-text danger-text">${esc(detail)}</p>` : ""}
           <label class="field"><span>사용자 이름 (도메인 계정은 DOMAIN\\사용자)</span>
             <input name="user" value="${esc(this.username)}" spellcheck="false" /></label>
           <label class="field"><span>비밀번호</span><input name="pass" type="password" /></label>
-          <label class="check"><input type="checkbox" name="save" /> 자격 증명 보관함에 저장하고 이 세션에 연결</label>
+          <label class="check"><input type="checkbox" name="save" /> ${quick ? "자격 증명 보관함에 저장" : "자격 증명 보관함에 저장하고 이 세션에 연결"}</label>
         </form>`,
       footer: `<button class="btn" data-close>취소</button><button class="btn btn-primary" data-ok>${icon("Play", 14)}연결</button>`,
       onClose: () => {
@@ -421,7 +431,7 @@ export class RdpView implements View {
       await reloadCredentials();
       this.session.credentialId = cred.id;
       this.session.username = this.username;
-      await patchSession(this.session.id, { credentialId: cred.id, username: this.username });
+      if (!this.session.id.startsWith("quick-")) await patchSession(this.session.id, { credentialId: cred.id, username: this.username });
       toast("자격 증명을 저장했습니다", "success");
     } catch (err) {
       toast(errorText(err), "error");
@@ -430,10 +440,14 @@ export class RdpView implements View {
 
   private setState(s: ViewState) {
     this.state = s;
-    const label: Record<ViewState, string> = { connecting: "연결 중", connected: "연결됨", closed: "끊김", error: "오류" };
     const el = this.el.querySelector<HTMLElement>("[data-state]")!;
-    el.textContent = label[s];
+    // The same word as the status bar's (it said "끊김" here, "종료됨" there).
+    el.textContent = STATE_TEXT[s];
     el.dataset.state = s;
+    // Keys and text for the remote screen: only while there is one (they did nothing, unsaid).
+    this.el.querySelectorAll<HTMLButtonElement>("[data-live]").forEach((b) => (b.disabled = s !== "connected"));
+    // The clipboard's word follows the connection (no "준비 중" on a closed one).
+    this.renderClipboard();
     this.ws.changed();
   }
 
@@ -451,9 +465,12 @@ export class RdpView implements View {
     this.overlay.innerHTML = `<div class="overlay-card">${icon(this.state === "error" ? "WifiOff" : "Unlink", 26)}
       <h3>${esc(text)}</h3>
       <div class="row"><button class="btn btn-primary" data-o="re">${icon("RotateCw", 15)}다시 연결</button>
-      <button class="btn" data-o="ext">${icon("ExternalLink", 15)}mstsc로 열기</button></div></div>`;
+      <button class="btn" data-o="ext">${icon("ExternalLink", 15)}Windows 원격 데스크톱(mstsc)으로 열기</button></div></div>`;
     this.overlay.querySelector('[data-o="re"]')!.addEventListener("click", () => this.reconnect());
     this.overlay.querySelector('[data-o="ext"]')!.addEventListener("click", () => this.openExternal(this.session));
+    // A failure (not a closed session): its address, port or login is fixed in the editor.
+    const edit = this.state === "error" && editSessionButton(this.session.id, () => this.el.isConnected && this.reconnect());
+    if (edit) this.overlay.querySelector('[data-o="re"]')!.after(edit);
   }
 
   reconnect() {
@@ -465,7 +482,10 @@ export class RdpView implements View {
   // ---- display ----------------------------------------------------------------
 
   private syncFit() {
-    setPressed(this.el.querySelector('[data-act="fit"]'), this.fit);
+    const btn = this.el.querySelector<HTMLElement>('[data-act="fit"]');
+    setPressed(btn, this.fit);
+    // What it shows now and what a click changes it to (one button, two states).
+    if (btn) btn.title = this.fit ? "지금 창에 맞춰 보는 중 · 누르면 실제 크기(1:1)로 봅니다" : "지금 실제 크기(1:1)로 보는 중 · 누르면 창에 맞춥니다";
     this.screen.classList.toggle("actual", !this.fit);
     this.applyCanvasSize();
   }
@@ -745,7 +765,8 @@ export class RdpView implements View {
     clearTimeout(this.clipTimer);
     const id = this.id;
     this.clipTimer = window.setTimeout(() => {
-      if (id !== this.id || this.clipState !== "starting") return;
+      // Closed meanwhile: no clipboard to wait for, and nothing to warn about.
+      if (id !== this.id || this.clipState !== "starting" || this.state !== "connected") return;
       this.clipState = "noResponse";
       this.clipLog.push({ at: Date.now(), state: "noResponse", detail: "no Monitor Ready from the server within 20 s" });
       this.renderClipboard();
@@ -757,7 +778,9 @@ export class RdpView implements View {
     const label = this.el.querySelector<HTMLElement>("[data-clip-label]");
     const button = this.el.querySelector<HTMLElement>('[data-act="clipdiag"]');
     if (!label || !button) return;
-    const text = {
+    // Not connected (closed, failed, cancelled): what it said last is no longer so.
+    const offline = this.state === "closed" || this.state === "error";
+    const text = offline ? "클립보드: 원격 연결 안 됨" : {
       starting: "클립보드: 준비 중",
       ready: "클립보드: 연결됨",
       busy: "클립보드: 전달 실패",
@@ -768,15 +791,17 @@ export class RdpView implements View {
     // An icon and a coloured dot in the toolbar; the words in the tooltip.
     label.textContent = text;
     button.title = tr(`${text} · 누르면 진단 기록`);
-    button.classList.toggle("warn", this.clipState === "busy" || this.clipState === "noResponse" || this.clipState === "error" || this.clipState === "unavailable");
-    button.classList.toggle("ok", this.clipState === "ready");
+    button.classList.toggle("warn", !offline && (this.clipState === "busy" || this.clipState === "noResponse" || this.clipState === "error" || this.clipState === "unavailable"));
+    button.classList.toggle("ok", !offline && this.clipState === "ready");
   }
 
   private showClipboardLog() {
     const time = (t: number) => new Date(t).toTimeString().slice(0, 8);
     const text = this.clipLog.map((l) => `${time(l.at)}  ${l.state.padEnd(13)} ${l.detail}`).join("\n") || tr("(기록 없음: 서버가 클립보드 채널을 열지 않았습니다)");
     const hint =
-      this.clipState === "ready"
+      this.state === "closed" || this.state === "error"
+        ? "지금은 원격 PC에 연결되어 있지 않습니다. 다시 연결해 클립보드 상태가 \"연결됨\"이 되면 복사·붙여넣기를 쓸 수 있습니다. 아래는 마지막 연결의 기록입니다."
+        : this.clipState === "ready"
         ? "클립보드가 연결되어 있습니다. 붙여넣기가 안 되면 원격에서 붙여넣을 때 기록에 pasteRequest가 생기는지 확인하세요."
         : this.clipState === "busy"
           ? "클립보드는 연결되어 있지만, 다른 프로그램이 이 PC의 클립보드를 오래 잡고 있어 복사한 내용이 전달되지 않았습니다. 다시 복사하면 대부분 됩니다. 자주 그러면 클립보드 기록(Win+V)이나 클립보드 관리 프로그램, 이 PC에 원격으로 접속해 있다면 그 원격 데스크톱의 클립보드 공유가 원인일 수 있습니다."

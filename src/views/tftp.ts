@@ -6,7 +6,7 @@ import { api, on, pickOpenFile, pickSavePath, revealInExplorer } from "../api";
 import { icon } from "../icons";
 import { endpoint, PROTOCOLS, type Session } from "../model";
 import { patchSession } from "../store";
-import { errorText, esc, formatBytes, h, toast } from "../ui";
+import { errorText, esc, flagField, formatBytes, h, toast } from "../ui";
 import { notesButton } from "../sessionNotes";
 import { userText } from "../i18n";
 import type { StatusInfo, View, ViewState, Workspace } from "../workspace";
@@ -153,7 +153,7 @@ export class TftpView implements View {
     this.el.querySelector(".view-actions")!.prepend(this.notes.el);
     const $ = <T extends HTMLElement>(sel: string) => this.el.querySelector<T>(sel)!;
     $("[data-get]").addEventListener("click", () => this.get());
-    $("[data-put]").addEventListener("click", () => this.put());
+    $("[data-put]").addEventListener("click", () => void this.put());
     $("[data-pick]").addEventListener("click", () => this.pick());
     $("[data-cancel]").addEventListener("click", () => this.running && api.tftpCancel(this.running));
     $<HTMLSelectElement>("[name=blockSize]").addEventListener("change", (e) => {
@@ -162,7 +162,7 @@ export class TftpView implements View {
       if (!this.session.id.startsWith("quick-")) patchSession(this.session.id, {}, { blockSize: v }).catch(() => {});
     });
     $<HTMLInputElement>("[name=getName]").addEventListener("keydown", (e) => e.key === "Enter" && this.get());
-    $<HTMLInputElement>("[name=putName]").addEventListener("keydown", (e) => e.key === "Enter" && this.put());
+    $<HTMLInputElement>("[name=putName]").addEventListener("keydown", (e) => e.key === "Enter" && void this.put());
     this.fillNames();
     openViews.add(this);
     // A received file, shown where it was saved.
@@ -187,7 +187,8 @@ export class TftpView implements View {
   }
 
   status(): StatusInfo {
-    return { protocol: "tftp", endpoint: endpoint(this.session), state: this.state, detail: this.running ? "전송 중" : "" };
+    // Nothing stays connected between transfers: ready, not "연결됨 3분".
+    return { protocol: "tftp", endpoint: endpoint(this.session), state: this.state, stateText: this.state === "connected" ? "준비됨" : undefined, detail: this.running ? "전송 중" : "" };
   }
 
   focus() {
@@ -208,8 +209,13 @@ export class TftpView implements View {
   }
 
   private async get() {
-    const remote = this.el.querySelector<HTMLInputElement>("[name=getName]")!.value.trim();
-    if (!remote) return toast("서버의 파일 이름을 입력하세요", "warn");
+    const box = this.el.querySelector<HTMLInputElement>("[name=getName]")!;
+    const remote = box.value.trim();
+    if (!remote) {
+      // Where it goes, in front of the user (marked until something is typed).
+      flagField(box);
+      return toast("서버의 파일 이름을 입력하세요", "warn");
+    }
     // Busy is said before the file dialog, not after a file was picked.
     if (this.running) return toast("전송이 끝난 다음 시작할 수 있습니다", "warn");
     // Received before in this tab: offered under a name with the time, so
@@ -222,8 +228,13 @@ export class TftpView implements View {
     this.run("get", remote, local);
   }
 
-  private put() {
-    if (!this.localFile) return toast("먼저 보낼 파일을 선택하세요", "warn");
+  private async put() {
+    // No file yet: "보내기" asks which (as "파일 선택…" does), then sends it.
+    if (!this.localFile) {
+      if (this.running) return toast("전송이 끝난 다음 시작할 수 있습니다", "warn");
+      await this.pick();
+      if (!this.localFile || this.disposed) return;
+    }
     const remote = this.el.querySelector<HTMLInputElement>("[name=putName]")!.value.trim() || (this.localFile.split(/[\\/]/).pop() ?? "");
     this.run("put", remote, this.localFile);
   }

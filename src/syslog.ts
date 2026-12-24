@@ -11,7 +11,7 @@ import { clockText } from "./lineTimes";
 import { state } from "./store";
 import { deviceClock, skewText } from "./deviceClock";
 import { deviceItems, isIPv4, newSessionHandler, openMultiWatch, openNetworkTools } from "./nettools";
-import { beep, canOsNotify, contextMenu, ensureNotifyPermission, errorText, esc, formatBytes, markTerms, modal, osNotify, promptDialog, requestAttention, searchTerms, setPressed, sheetCell, timestamp, toast } from "./ui";
+import { beep, canOsNotify, contextMenu, filterClear, ensureNotifyPermission, errorText, esc, formatBytes, markTerms, modal, osNotify, promptDialog, requestAttention, searchTerms, setPressed, sheetCell, timestamp, toast } from "./ui";
 
 /** Messages kept (the oldest go first), and the text they may hold in all. */
 const KEEP = 20000;
@@ -261,7 +261,7 @@ export function openSyslog(from?: string) {
             <button type="button" class="btn" data-pick-file>${icon("FolderOpen", 14)}찾아보기</button></div>
         </form>
         <div class="syslog-tools">
-          <label class="pane-filter syslog-filter" title="주소나 내용으로 거르기 (!낱말: 그 낱말이 든 메시지 빼기)">${icon("Search", 13)}<input placeholder="필터" spellcheck="false"/></label>
+          <label class="pane-filter syslog-filter" title="주소나 내용으로 거르기 (!낱말: 그 낱말이 든 메시지 빼기)">${icon("Search", 13)}<input placeholder="필터" spellcheck="false"/>${filterClear()}</label>
           <button type="button" class="syslog-only" data-only hidden title="모든 장비의 메시지 보기">${icon("X", 12)}<span>보낸 곳</span><code data-i18n-skip></code></button>
           <button type="button" class="syslog-only" data-hidden-names hidden data-i18n-skip>${icon("X", 12)}<span></span></button>
           <button type="button" class="btn btn-sm" data-senders title="메시지를 보낸 장비를 많이 보낸 순서로 보고 하나만 거르기 · 링크가 자주 끊긴 포트와 많이 온 메시지 종류도 함께 보기">${icon("Server", 13)}보낸 곳</button>
@@ -272,7 +272,7 @@ export function openSyslog(from?: string) {
             <option value="2">crit 이상</option>
           </select>
           <button type="button" class="btn btn-sm syslog-bell" data-bell title="err 이상 메시지나 경보 낱말이 든 메시지가 오면 소리, 작업 표시줄 깜박임, 알림으로 알립니다 (창을 닫아도)">${icon("Bell", 13)}경보</button>
-          <button type="button" class="btn btn-sm syslog-bell" data-bell-words title="경보 낱말: 이 낱말이 든 메시지도 심각도와 상관없이 알립니다">${icon("Highlighter", 13)}</button>
+          <button type="button" class="btn btn-sm syslog-bell" data-bell-words title="경보 낱말: 이 낱말이 든 메시지도 심각도와 상관없이 알립니다">${icon("Highlighter", 13)}경보 낱말</button>
           <span class="muted small syslog-count" data-count></span>
           <span class="syslog-actions">
             <button type="button" class="btn btn-sm" data-copy>${icon("Copy", 13)}보이는 줄 복사</button>
@@ -517,6 +517,8 @@ export function openSyslog(from?: string) {
       }));
     contextMenu(r.left, r.bottom + 4, [
       ...(onlyFrom !== null ? [{ label: "모든 장비의 메시지 보기", icon: "ListFilter", action: () => showOnly(null) }, "-" as const] : []),
+      // What the bare numbers beside each device are ("15 · err+ 8 · 03:22:47").
+      { label: "보낸 장비 (받은 수 · err 이상 · 마지막으로 받은 시각)", icon: "Server", heading: true },
       ...top.map(([ip, c]) => ({
         label: names.has(ip) ? `${names.get(ip)} (${ip})` : ip,
         userLabel: true,
@@ -536,8 +538,8 @@ export function openSyslog(from?: string) {
             },
           ]
         : []),
-      ...(ports.length ? ["-" as const, { label: "포트 상태 변화", icon: "Activity", heading: true }, ...ports] : []),
-      ...(kindItems.length ? ["-" as const, { label: "많이 온 메시지 종류", icon: "ListFilter", heading: true }, ...kindItems] : []),
+      ...(ports.length ? ["-" as const, { label: "포트 상태 변화 (끊긴 횟수 · 지금 상태)", icon: "Activity", heading: true }, ...ports] : []),
+      ...(kindItems.length ? ["-" as const, { label: "많이 온 메시지 종류 (받은 수)", icon: "ListFilter", heading: true }, ...kindItems] : []),
     ]);
   });
 

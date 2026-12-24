@@ -5,7 +5,7 @@ import { proxyFields, proxyOptions, proxyProblem } from "./proxy";
 import { BAUD_RATES, badForwardLine, defaultPort, jumpHostOk, newSession, normalizeFolder, normalizeJumpHost, parseTarget, PROTOCOL_ORDER, PROTOCOLS, unusableHost, serialSettings, type Protocol, type Session } from "./model";
 import { allFolders, state, upsertSession } from "./store";
 import { api } from "./api";
-import { confirmDiscard, errorText, esc, h, modal, toast } from "./ui";
+import { confirmDiscard, errorText, esc, flagField, h, modal, toast } from "./ui";
 import { canBeGateway, confirmGatewayBreak, gatewayField, gatewayUsers } from "./tunnels";
 import { logFields, runnableLogName, wireLogBrowse } from "./logOptions";
 import { credentialCheck, openVault, protectKeyFile } from "./vault";
@@ -196,16 +196,26 @@ function keyModeField(current: unknown, backspace: unknown): string {
   const network = current === "network";
   const bs = backspace === "ctrl-h" || backspace === "del" ? backspace : "";
   return `<div class="grid-2">
-      <label class="field"><span>키 입력 방식</span><select name="opt.keyMode">
-        <option value="standard" ${!network ? "selected" : ""}>표준 (리눅스·유닉스 서버)</option>
-        <option value="network" ${network ? "selected" : ""}>네트워크 장비 (Cisco IOS 등: Delete=Ctrl-D, Home=Ctrl-A, End=Ctrl-E)</option>
-      </select></label>
-      <label class="field"><span>Backspace 키</span><select name="opt.backspace">
-        <option value="" ${bs === "" ? "selected" : ""}>자동 (AIX·HP-UX는 ^H, 그 밖에는 DEL)</option>
-        <option value="del" ${bs === "del" ? "selected" : ""}>DEL (^?) — 리눅스·네트워크 장비</option>
-        <option value="ctrl-h" ${bs === "ctrl-h" ? "selected" : ""}>Ctrl-H (^H) — AIX·HP-UX 등 (지울 때 ^? 가 찍히면)</option>
-      </select></label>
+      <label class="field"><span>키 입력 방식</span>${explained("opt.keyMode", network ? "network" : "standard", [
+        ["standard", "표준 (리눅스·유닉스 서버)", "Delete·Home·End 키를 표준 터미널 신호로 보냅니다"],
+        ["network", "네트워크 장비 (Cisco IOS 등)", "Delete=Ctrl-D, Home=Ctrl-A, End=Ctrl-E 로 보냅니다"],
+      ])}</label>
+      <label class="field"><span>Backspace 키</span>${explained("opt.backspace", bs, [
+        ["", "자동 (서버 종류에 맞춤)", "AIX·HP-UX는 ^H, 그 밖에는 DEL(^?)을 보냅니다"],
+        ["del", "DEL (^?)", "리눅스 서버와 네트워크 장비에 맞습니다"],
+        ["ctrl-h", "Ctrl-H (^H)", "AIX·HP-UX 등: 지울 때 ^? 가 찍히면 이것을 고르세요"],
+      ])}</label>
     </div>`;
+}
+
+/** A select whose options are short, with what the chosen one does in a line
+ * under it (kept in step by the form's change listener): long option text is
+ * cut off in a half-width box. */
+function explained(name: string, current: string, options: [value: string, label: string, note: string][]): string {
+  const chosen = options.find(([v]) => v === current) ?? options[0];
+  return `<select name="${name}" data-explain>${options
+    .map(([v, label, note]) => `<option value="${v}" data-note="${esc(note)}" ${v === chosen[0] ? "selected" : ""}>${esc(label)}</option>`)
+    .join("")}</select><small class="muted" data-choice-note>${esc(chosen[2])}</small>`;
 }
 
 /** Session fields the editor form sets; the rest (id, createdAt, lastUsed) it never touches. */
@@ -230,12 +240,21 @@ function applyEdits(before: Session, after: Session, current: Session): Session 
 export function editSession(
   existing: Session | null,
   defaults: Partial<Session> = {},
+  /** The field to start on (its name, "opt.baud"), for an editor opened to
+   * change one setting; the name or the host otherwise. */
+  focus?: string,
 ): Promise<{ session: Session; connect: boolean } | null> {
   return new Promise((resolve) => {
     const s: Session = existing ? structuredClone(existing) : { ...newSession(defaults.protocol ?? "ssh"), ...defaults };
     /** The record as the form first showed it; save compares against it. */
     const original = existing ? structuredClone(existing) : null;
     let result: { session: Session; connect: boolean } | null = null;
+    /** The protocol options start folded for a new session (the defaults
+     * connect; the first form shows only what must be filled in) and open for
+     * an existing one; the user's own fold or unfold then stays across redraws. */
+    let optsOpen = !!existing;
+    const optsSection = (label: string) =>
+      `<details class="advanced proto-opts" ${optsOpen ? "open" : ""}><summary><span>${label} 옵션</span><span class="sum-hint">선택 사항 · 그대로 두면 기본값</span></summary>${optionsFields(s.protocol, s.options)}</details>`;
 
     const m = modal({
       title: existing ? "세션 편집" : "새 세션",
@@ -290,6 +309,9 @@ export function editSession(
 
     const render = () => {
       const info = PROTOCOLS[s.protocol];
+      // A COM port or TFTP (UDP) has no TCP port to try: no button that could
+      // only answer "cannot be checked".
+      m.root.querySelector<HTMLElement>("[data-check]")!.hidden = s.protocol === "serial" || s.protocol === "tftp";
       m.root.querySelectorAll<HTMLElement>("[data-proto]").forEach((b) => b.classList.toggle("on", b.dataset.proto === s.protocol));
       const creds = state.credentials;
       const serial = s.protocol === "serial";
@@ -297,7 +319,7 @@ export function editSession(
         ? `
         <div class="grid-2">
           <label class="field span-2"><span>세션 이름</span>
-            <input name="name" value="${esc(s.name)}" placeholder="예: 코어 스위치 콘솔" /></label>
+            <input name="name" value="${esc(s.name)}" placeholder="예: 코어 스위치 콘솔 (비우면 COM 포트 이름)" /></label>
           <label class="field span-2"><span>COM 포트 <em>*</em></span>
             <div class="inline"><input name="host" value="${esc(s.host)}" list="com-list" placeholder="COM3" spellcheck="false" required />
               <datalist id="com-list"></datalist>
@@ -308,19 +330,19 @@ export function editSession(
             <input name="folder" value="${esc(s.folder)}" list="folder-list" placeholder="예: 운영/웹서버 (슬래시로 하위 폴더)" />
             <datalist id="folder-list">${allFolders().map((f) => `<option value="${esc(f)}">`).join("")}</datalist></label>
         </div>
-        <details class="advanced" open><summary>${info.label} 옵션</summary>${optionsFields(s.protocol, s.options)}</details>
+        ${optsSection(info.label)}
         ${logSection(s)}
         <label class="field"><span>메모</span><textarea name="notes" rows="2" placeholder="이 장비에 대한 메모">${esc(s.notes)}</textarea></label>`
         : `
         <div class="grid-2">
           <label class="field span-2"><span>세션 이름</span>
-            <input name="name" value="${esc(s.name)}" placeholder="예: 운영 웹서버" /></label>
+            <input name="name" value="${esc(s.name)}" placeholder="예: 운영 웹서버 (비우면 호스트 주소)" /></label>
           <label class="field span-2"><span>호스트 <em>*</em></span>
             <input name="host" value="${esc(s.host)}" placeholder="192.168.0.10 또는 server.example.com" spellcheck="false" required list="seen-hosts" />
             ${seenHostsList()}
             <small class="key-issue dup-hint" hidden></small></label>
           <label class="field"><span>포트</span>
-            <input name="port" type="number" min="1" max="65535" value="${esc(s.port ?? info.port)}" /></label>
+            <input name="port" type="number" min="1" max="65535" value="${esc(s.port ?? info.port)}" placeholder="${esc(`비우면 기본 포트 ${defaultPort(s.protocol, s.options)}`)}" /></label>
           ${
             // TFTP has no login, so Username/Credential would do nothing — hide
             // them (the options help already says TFTP uses no account).
@@ -342,12 +364,13 @@ export function editSession(
             <input name="folder" value="${esc(s.folder)}" list="folder-list" placeholder="예: 운영/웹서버 (슬래시로 하위 폴더)" />
             <datalist id="folder-list">${allFolders().map((f) => `<option value="${esc(f)}">`).join("")}</datalist></label>
         </div>
-        <details class="advanced" open><summary>${info.label} 옵션</summary>${optionsFields(s.protocol, s.options)}</details>
+        ${optsSection(info.label)}
         ${proxyFields(s)}
         ${logSection(s)}
         <label class="field"><span>메모</span><textarea name="notes" rows="2" placeholder="이 서버에 대한 메모">${esc(s.notes)}</textarea></label>`;
       wireLogBrowse(form, logName);
-      const custom = form.querySelector<HTMLSelectElement>("[name='opt.logCustom']");
+      form.querySelector<HTMLDetailsElement>(".proto-opts")?.addEventListener("toggle", (e) => (optsOpen = (e.currentTarget as HTMLDetailsElement).open));
+      const custom =form.querySelector<HTMLSelectElement>("[name='opt.logCustom']");
       const syncLog = () => form.querySelector<HTMLElement>(".log-session")?.toggleAttribute("hidden", custom?.value !== "session");
       custom?.addEventListener("change", syncLog);
       syncLog();
@@ -417,6 +440,7 @@ export function editSession(
         const portInput = form.querySelector<HTMLInputElement>("[name=port]")!;
         const previous = defaultPort("ftps", { ftpsMode: mode === "implicit" ? "explicit" : "implicit" });
         if (Number(portInput.value) === previous) portInput.value = String(defaultPort("ftps", { ftpsMode: mode }));
+        portInput.placeholder = `비우면 기본 포트 ${defaultPort("ftps", { ftpsMode: mode })}`;
       });
     };
 
@@ -485,17 +509,26 @@ export function editSession(
       }),
     );
 
+    /** Focus a field the save check found wrong, opening its folded section first. */
+    /** The field that stopped a save or check: shown (its section opened),
+     * marked red until typed in, and focused. */
+    const focusField = (selector: string) => {
+      const el = form.querySelector<HTMLInputElement>(selector);
+      el?.closest("details")?.setAttribute("open", "");
+      flagField(el);
+    };
+
     const save = async (connect: boolean) => {
       collect();
       if (badPort) {
         toast("포트는 1부터 65535 사이의 정수여야 합니다", "warn");
-        form.querySelector<HTMLInputElement>("[name=port]")?.focus();
+        focusField("[name=port]");
         return;
       }
       const proxyIssue = proxyProblem(s);
       if (proxyIssue) {
         toast(proxyIssue, "warn");
-        form.querySelector<HTMLInputElement>("[name='opt.proxyHost'], [name='opt.proxyLocalCommand']")?.focus();
+        focusField("[name='opt.proxyHost'], [name='opt.proxyLocalCommand']");
         return;
       }
       // The Wake-on-LAN MAC, checked as the backend's parse_mac reads it (12 hex
@@ -503,7 +536,7 @@ export function editSession(
       const mac = String(s.options.wolMac ?? "").trim();
       if (mac && (mac.match(/[0-9a-f]/gi) ?? []).length !== 12) {
         toast("MAC 주소가 올바르지 않습니다 (예: AA:BB:CC:DD:EE:FF)", "warn");
-        form.querySelector<HTMLInputElement>("[name='opt.wolMac']")?.focus();
+        focusField("[name='opt.wolMac']");
         return;
       }
       // Port forwards, checked as connecting reads them, so a typo shows now
@@ -511,7 +544,7 @@ export function editSession(
       const badForward = s.protocol === "ssh" ? badForwardLine(String(s.options.forwards ?? "")) : null;
       if (badForward) {
         toast(`포트 포워딩 줄의 형식이 올바르지 않습니다 (예: L 8080:localhost:80): ${userText(badForward)}`, "warn", 6000);
-        form.querySelector<HTMLTextAreaElement>("[name='opt.forwards']")?.focus();
+        focusField("[name='opt.forwards']");
         return;
       }
       const jump = s.protocol === "ssh" ? normalizeJumpHost(String(s.options.jumpHost ?? "")) : "";
@@ -520,7 +553,7 @@ export function editSession(
       if (s.protocol === "ssh" && s.options.jumpHost !== undefined) s.options.jumpHost = jump;
       if (jump && !jumpHostOk(jump)) {
         toast("점프 호스트 값이 올바르지 않습니다 (예: user@bastion:22, 여러 개는 쉼표로 구분)", "warn", 6000);
-        form.querySelector<HTMLInputElement>("[name='opt.jumpHost']")?.focus();
+        focusField("[name='opt.jumpHost']");
         return;
       }
       if (s.protocol === "serial") {
@@ -530,25 +563,25 @@ export function editSession(
         s.credentialId = null;
         if (!/^COM\d{1,3}$/.test(s.host)) {
           toast("COM 포트 이름을 입력하세요 (예: COM3)", "warn");
-          form.querySelector<HTMLInputElement>("[name=host]")?.focus();
+          focusField("[name=host]");
           return;
         }
       }
       if (!s.host) {
         toast("호스트를 입력하세요", "warn");
-        form.querySelector<HTMLInputElement>("[name=host]")?.focus();
+        focusField("[name=host]");
         return;
       }
       if (unusableHost(s.host)) {
         toast("호스트 이름이 올바르지 않습니다", "warn");
-        form.querySelector<HTMLInputElement>("[name=host]")?.focus();
+        focusField("[name=host]");
         return;
       }
       // A per-session log path must pass the same runnable-extension guard as the
       // global one in Settings, so logging can't be used to write a .bat/.exe.
       if (s.options.logCustom === "session" && runnableLogName(String(s.options.logPath ?? ""))) {
         toast("로그 파일 이름에 실행되는 확장자(.bat, .exe 등)는 쓸 수 없습니다", "warn");
-        form.querySelector<HTMLInputElement>("[name='opt.logPath']")?.focus();
+        focusField("[name='opt.logPath']");
         return;
       }
       if (!s.name) s.name = s.host;
@@ -582,7 +615,15 @@ export function editSession(
     const checkBtn = m.root.querySelector<HTMLButtonElement>("[data-check]")!;
     checkBtn.addEventListener("click", async () => {
       collect();
-      if (badPort) return toast("포트는 1부터 65535 사이의 정수여야 합니다", "warn");
+      if (badPort) {
+        toast("포트는 1부터 65535 사이의 정수여야 합니다", "warn");
+        return focusField("[name=port]");
+      }
+      // Said here, not by the check: it points at the empty field as Save does.
+      if (!s.host && s.protocol !== "serial" && s.protocol !== "tftp") {
+        toast("호스트를 입력하세요", "warn");
+        return focusField("[name=host]");
+      }
       checkBtn.disabled = true;
       try {
         await checkReachable(s);
@@ -611,11 +652,22 @@ export function editSession(
     });
     // After the change handler above has spread a pasted "user@host:port".
     form.addEventListener("change", () => showDuplicate());
+    // A choice's note under its box (see explained()).
+    form.addEventListener("change", (e) => {
+      const sel = e.target as HTMLSelectElement;
+      if (!sel.matches("select[data-explain]")) return;
+      const note = sel.parentElement?.querySelector("[data-choice-note]");
+      if (note) note.textContent = sel.selectedOptions[0]?.dataset.note ?? "";
+    });
     m.root.querySelector("[data-save]")!.addEventListener("click", () => save(false));
     m.root.querySelector("[data-connect]")!.addEventListener("click", () => save(true));
     render();
     // The form as first shown, read the way save reads it.
     initial = snapshot();
-    setTimeout(() => form.querySelector<HTMLInputElement>(s.host ? "[name=name]" : "[name=host]")?.focus(), 40);
+    setTimeout(() => {
+      const wanted = focus ? form.querySelector<HTMLElement>(`[name="${CSS.escape(focus)}"]`) : null;
+      wanted?.closest("details")?.setAttribute("open", "");
+      (wanted ?? form.querySelector<HTMLInputElement>(s.host ? "[name=name]" : "[name=host]"))?.focus();
+    }, 40);
   });
 }

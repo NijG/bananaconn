@@ -109,7 +109,7 @@ export async function saveSelectionAsSnippet(selected: string) {
   const text = selected.replace(/\r\n?/g, "\n").replace(/[ \t]+$/gm, "").replace(/\s+$/, "");
   if (!text.trim()) return;
   const first = text.trim().split("\n")[0];
-  const res = await promptDialog({ title: "스니펫으로 저장", label: "스니펫 이름", value: first.length > 40 ? `${first.slice(0, 40)}…` : first, icon: "ClipboardType", confirm: "저장" });
+  const res = await promptDialog({ title: "스니펫으로 저장", label: "스니펫 이름", value: first.length > 40 ? `${first.slice(0, 40)}…` : first, icon: "ClipboardType", confirm: "저장", validate: (v) => (v.trim() ? null : "이름을 입력하세요") });
   const name = res?.value.trim();
   if (!name) return;
   saveSnippets([...state.snippets, { id: crypto.randomUUID(), name, text, run: false }]);
@@ -181,13 +181,21 @@ export function snippetMenu(anchor: HTMLElement, send: (s: Snippet) => Promise<t
       items.push(...state.snippets.filter((s) => s.group === group).map(entry));
     }
     const others = groups.filter((g) => g !== group);
+    // Each opens that group's menu in place of this one.
+    const groupItems = () =>
+      others.map((g): MenuItem => ({ label: `${g} 스니펫`, icon: "ChevronRight", hint: `${state.snippets.filter((s) => s.group === g).length}개`, action: () => setTimeout(() => show(g)) }));
     if (others.length) {
       items.push("-");
-      for (const g of others) {
-        const n = state.snippets.filter((s) => s.group === g).length;
-        // Opens that group's menu in place of this one.
-        items.push({ label: `${g} 스니펫`, icon: "ChevronRight", hint: `${n}개`, action: () => setTimeout(() => show(g)) });
-      }
+      // A group shown already (this device's): the others behind one item, so
+      // the menu's own actions below stay on screen, not under a dozen groups.
+      if (group && others.length > 3) {
+        items.push({
+          label: "다른 장비 스니펫",
+          icon: "ChevronRight",
+          hint: `${others.length}개`,
+          action: () => setTimeout(() => contextMenu(r.left, r.bottom + 4, [{ label: "다른 장비 스니펫", icon: "Server", heading: true }, ...groupItems()])),
+        });
+      } else items.push(...groupItems());
     }
     items.push("-");
     items.push(...extra);
@@ -211,7 +219,7 @@ export function openSnippetManager() {
     title: "명령 스니펫",
     icon: "ClipboardType",
     width: 720,
-    body: `<div class="vault">
+    body: `<div class="vault vault-snips">
         <aside class="vault-list">
           <button class="btn btn-primary btn-block" data-new>${icon("Plus", 14)}새 스니펫</button>
           <input type="search" class="list-search" placeholder="이름·내용 검색" spellcheck="false" autocomplete="off" />
@@ -219,7 +227,7 @@ export function openSnippetManager() {
         </aside>
         <section class="vault-detail"></section>
       </div>
-      <p class="vault-note">${icon("Info", 14)}터미널 툴바의 스니펫 버튼으로 보냅니다. 동시 입력이 켜져 있으면 같은 종류의 줄에 있는 다른 터미널에도 갑니다.</p>`,
+      <p class="vault-note">${icon("Info", 14)}터미널 툴바의 스니펫 버튼으로 보냅니다. 동시 입력이 켜져 있으면 같은 단계(셸 프롬프트 등)에 있는 다른 터미널 탭에도 갑니다.</p>`,
     footer: `<button class="btn" data-close>닫기</button>`,
     beforeDismiss: () => formValues(detail) === detailShown || confirmDiscard(),
   });

@@ -27,6 +27,8 @@ export interface ProtocolInfo {
   color: string;
   port: number;
   icon: string;
+  /** The session list's badge: the protocol in at most four letters. */
+  badge: string;
   view: ViewKind;
   desc: string;
 }
@@ -39,16 +41,16 @@ export const REMOTE_PATHS_DRAG = "application/x-bananaconn-remote-paths";
 export const DRAG_FROM_THIS_APP = crypto.randomUUID();
 
 export const PROTOCOLS: Record<Protocol, ProtocolInfo> = {
-  ssh: { label: "SSH", color: "#4ade80", port: 22, icon: "SquareTerminal", view: "terminal", desc: "보안 셸 터미널" },
-  telnet: { label: "Telnet", color: "#c084fc", port: 23, icon: "Cable", view: "terminal", desc: "네트워크 장비·레거시 터미널" },
+  ssh: { label: "SSH", color: "#4ade80", port: 22, icon: "SquareTerminal", badge: "SSH", view: "terminal", desc: "보안 셸 터미널" },
+  telnet: { label: "Telnet", color: "#c084fc", port: 23, icon: "Cable", badge: "TEL", view: "terminal", desc: "네트워크 장비·레거시 터미널" },
   // `host` holds the COM port name; there is no network port.
-  serial: { label: "Serial", color: "#a3e635", port: 0, icon: "Usb", view: "terminal", desc: "COM 포트 콘솔 (장비 콘솔 케이블)" },
-  sftp: { label: "SFTP", color: "#38bdf8", port: 22, icon: "FolderLock", view: "files", desc: "SSH 기반 파일 전송" },
-  ftp: { label: "FTP", color: "#fb923c", port: 21, icon: "FolderSync", view: "files", desc: "FTP 파일 전송" },
-  ftps: { label: "FTPS", color: "#2dd4bf", port: 21, icon: "FolderKey", view: "files", desc: "TLS로 암호화한 FTP" },
-  tftp: { label: "TFTP", color: "#facc15", port: 69, icon: "HardDrive", view: "tftp", desc: "장비 설정·이미지 받기/보내기" },
-  rdp: { label: "RDP", color: "#60a5fa", port: 3389, icon: "Monitor", view: "rdp", desc: "내장 원격 데스크톱" },
-  vnc: { label: "VNC", color: "#f472b6", port: 5900, icon: "ScreenShare", view: "vnc", desc: "내장 VNC 뷰어" },
+  serial: { label: "Serial", color: "#a3e635", port: 0, icon: "Usb", badge: "COM", view: "terminal", desc: "COM 포트 콘솔 (장비 콘솔 케이블)" },
+  sftp: { label: "SFTP", color: "#38bdf8", port: 22, icon: "FolderLock", badge: "SFTP", view: "files", desc: "SSH 기반 파일 전송" },
+  ftp: { label: "FTP", color: "#fb923c", port: 21, icon: "FolderSync", badge: "FTP", view: "files", desc: "FTP 파일 전송" },
+  ftps: { label: "FTPS", color: "#2dd4bf", port: 21, icon: "FolderKey", badge: "FTPS", view: "files", desc: "TLS로 암호화한 FTP" },
+  tftp: { label: "TFTP", color: "#facc15", port: 69, icon: "HardDrive", badge: "TFTP", view: "tftp", desc: "장비 설정·이미지 받기/보내기" },
+  rdp: { label: "RDP", color: "#60a5fa", port: 3389, icon: "Monitor", badge: "RDP", view: "rdp", desc: "내장 원격 데스크톱" },
+  vnc: { label: "VNC", color: "#f472b6", port: 5900, icon: "ScreenShare", badge: "VNC", view: "vnc", desc: "내장 VNC 뷰어" },
 };
 
 export const PROTOCOL_ORDER: Protocol[] = ["ssh", "telnet", "serial", "sftp", "ftp", "ftps", "tftp", "rdp", "vnc"];

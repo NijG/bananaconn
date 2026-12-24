@@ -702,8 +702,8 @@ export class EditorView implements View {
       // with few indented lines). YAML never with a tab.
       "-" as const,
       { label: "들여쓰기 (Tab 키)", icon: "WrapText", heading: true },
-      ...(/\.ya?ml$/i.test(this.name) ? [] : [{ label: "탭", icon: this.indentText === "\t" ? "Check" : "Circle", action: () => this.setIndent("\t") }]),
-      ...[2, 4, 8].map((n) => ({ label: `공백 ${n}칸`, icon: this.indentText === " ".repeat(n) ? "Check" : "Circle", action: () => this.setIndent(" ".repeat(n)) })),
+      ...(/\.ya?ml$/i.test(this.name) ? [] : [{ label: "탭", checked: this.indentText === "\t", action: () => this.setIndent("\t") }]),
+      ...[2, 4, 8].map((n) => ({ label: `공백 ${n}칸`, checked: this.indentText === " ".repeat(n), action: () => this.setIndent(" ".repeat(n)) })),
     ]);
   }
 

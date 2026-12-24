@@ -5,7 +5,7 @@
 import { api, on, pickFolder, type FtpServerConfig, type FtpServerStatus } from "./api";
 import { writeClipboard } from "./clipboard";
 import { icon } from "./icons";
-import { errorText, esc, modal, toast } from "./ui";
+import { errorText, esc, flagField, modal, toast } from "./ui";
 import { userText } from "./i18n";
 import { saveLocal } from "./store";
 
@@ -252,6 +252,8 @@ export function openFtpServer() {
       form.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button").forEach((el) => {
         el.disabled = el.matches("[data-copy-pw]") ? running && !livePassword : running || busy;
       });
+      // Greyed out with no word why: said over the fields.
+      form.title = running ? "서버가 실행 중이라 설정을 바꿀 수 없습니다. 바꾸려면 먼저 서버를 중지하세요" : "";
       toggle.disabled = busy;
       toggle.className = `btn ${running ? "btn-danger" : "btn-primary"}`;
       toggle.innerHTML = running ? `${icon("Square", 14)}서버 중지` : `${icon("Play", 14)}서버 시작`;
@@ -299,7 +301,10 @@ export function openFtpServer() {
   form.addEventListener("submit", (e) => e.preventDefault());
   m.root.querySelector("[data-pick]")!.addEventListener("click", async () => {
     const dir = await pickFolder("공유할 폴더 선택", field("root").value || undefined);
-    if (dir) field("root").value = dir;
+    if (!dir) return;
+    field("root").value = dir;
+    // As if typed: a red mark from starting with no folder goes with it.
+    field("root").dispatchEvent(new Event("input", { bubbles: true }));
   });
   m.root.querySelector("[data-gen]")!.addEventListener("click", () => {
     field("password").value = randomPassword();
@@ -318,6 +323,8 @@ export function openFtpServer() {
     if (busy) return;
     busy = true;
     renderState();
+    // The field to fix when a value stops the start (marked once the form is enabled again).
+    let bad: HTMLInputElement | null = null;
     try {
       if (status) {
         await api.ftpServerStop();
@@ -334,8 +341,14 @@ export function openFtpServer() {
           anonymous: field("anonymous").checked,
           readOnly: field("readOnly").checked,
         };
-        if (!cfg.root) throw new Error("공유할 폴더를 고르세요");
-        if (!Number.isInteger(cfg.port) || cfg.port < 1 || cfg.port > 65535) throw new Error("포트는 1~65535 사이여야 합니다");
+        if (!cfg.root) {
+          bad = field("root");
+          throw new Error("공유할 폴더를 고르세요");
+        }
+        if (!Number.isInteger(cfg.port) || cfg.port < 1 || cfg.port > 65535) {
+          bad = field("port");
+          throw new Error("포트는 1~65535 사이여야 합니다");
+        }
         const { password: _pw, ...prefs } = cfg;
         // Not saved (storage full): said once; the server starts all the same.
         saveLocal(PREFS, JSON.stringify(prefs));
@@ -349,6 +362,7 @@ export function openFtpServer() {
       busy = false;
       notify();
     }
+    flagField(bad);
   });
 
   renderWarn();

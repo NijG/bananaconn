@@ -317,9 +317,27 @@ kbd.word {
   cursor: pointer;
   transition: background 0.12s, color 0.12s;
 }
-.icon-btn:hover {
+.icon-btn:hover:not(:disabled) {
   background: var(--bg-3);
   color: var(--text);
+}
+/* The top-right buttons name themselves when the window has the room. */
+.top-cap {
+  display: none;
+}
+@media (min-width: 1400px) {
+  .top-tools .icon-btn:has(.top-cap) {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    width: auto;
+    padding: 0 9px;
+    white-space: nowrap;
+  }
+  .top-cap {
+    display: inline;
+    font-size: 12.5px;
+  }
 }
 
 .btn {
@@ -338,7 +356,7 @@ kbd.word {
   white-space: nowrap;
   transition: background 0.12s, border-color 0.12s, filter 0.12s;
 }
-.btn:hover {
+.btn:hover:not(:disabled) {
   background: var(--bg-4);
   border-color: #3a4358;
 }
@@ -354,7 +372,7 @@ kbd.word {
   color: var(--accent-ink);
   font-weight: 650;
 }
-.btn-primary:hover {
+.btn-primary:hover:not(:disabled) {
   background: #ffd23a;
   border-color: #ffd23a;
 }
@@ -364,7 +382,11 @@ kbd.word {
   color: #2a0505;
   font-weight: 650;
 }
-.btn-danger:hover {
+/* Its own red kept under the pointer: .btn:hover (more specific) would turn
+   it grey behind the dark text, which then all but vanished. */
+.btn-danger:hover:not(:disabled) {
+  background: var(--danger);
+  border-color: var(--danger);
   filter: brightness(1.08);
 }
 .btn-danger-ghost {
@@ -372,7 +394,7 @@ kbd.word {
   border-color: transparent;
   color: var(--danger);
 }
-.btn-danger-ghost:hover {
+.btn-danger-ghost:hover:not(:disabled) {
   background: var(--danger-soft);
   border-color: transparent;
 }
@@ -381,7 +403,7 @@ kbd.word {
   border-color: #f5c51855;
   color: var(--accent);
 }
-.btn-accent:hover {
+.btn-accent:hover:not(:disabled) {
   background: #f5c51833;
   border-color: var(--accent);
 }
@@ -392,6 +414,14 @@ kbd.word {
 }
 .btn-block {
   width: 100%;
+}
+/* A button that cannot be used now looks it: dimmed, no hover (the rules
+   above skip it) and no hand pointer. Its tooltip still says what it does. */
+.btn:disabled,
+.icon-btn:disabled,
+.tool:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .tool {
@@ -409,7 +439,7 @@ kbd.word {
   font-size: 12px;
   cursor: pointer;
 }
-.tool:hover {
+.tool:hover:not(:disabled) {
   background: var(--bg-3);
   color: var(--text);
 }
@@ -524,12 +554,49 @@ kbd.word {
 .side-search:focus-within {
   border-color: var(--accent);
 }
+/* What is typed reads at full strength; only the placeholder is muted. */
 .side-search input {
   flex: 1;
   min-width: 0;
   border: 0;
   outline: 0;
   background: transparent;
+  color: var(--text);
+  font-weight: 500;
+}
+.side-search input::placeholder {
+  color: var(--muted);
+  font-weight: 400;
+}
+.side-search:has(input:not(:placeholder-shown)) {
+  color: var(--text);
+}
+/* The "x" that empties the search, there only while something is typed. */
+.search-clear {
+  display: none;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin-right: -6px;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.search-clear:hover {
+  background: var(--bg-3);
+  color: var(--text);
+}
+.side-search input::-webkit-search-cancel-button {
+  /* Its own x (.search-clear) instead of the browser's. */
+  -webkit-appearance: none;
+  display: none;
+}
+.side-search:has(input:not(:placeholder-shown)) .search-clear,
+.pane-filter:has(input:not(:placeholder-shown)) .search-clear {
+  display: grid;
 }
 .tree {
   flex: 1;
@@ -548,11 +615,11 @@ kbd.word {
   cursor: pointer;
 }
 .folder-row {
-  height: 30px;
+  height: 28px;
   color: var(--text-2);
   font-weight: 600;
   content-visibility: auto;
-  contain-intrinsic-size: auto 30px;
+  contain-intrinsic-size: auto 28px;
 }
 .folder-row:hover {
   background: var(--bg-2);
@@ -561,9 +628,13 @@ kbd.word {
 .folder-row .chev {
   color: var(--muted);
 }
+/* A filled folder: never mistaken for a session's protocol badge. */
 .folder-row .folder-ico {
+  flex: none;
   color: var(--accent);
-  opacity: 0.85;
+  fill: currentColor;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
 }
 .folder-row .fname {
   flex: 1;
@@ -576,15 +647,15 @@ kbd.word {
   font-weight: 500;
   color: var(--muted);
   padding: 0 6px;
-  border-radius: 10px;
+  border-radius: 2px;
   background: var(--bg-3);
 }
 .session-row {
-  height: 42px;
+  height: 28px;
   padding-left: calc(12px + var(--depth) * 16px);
   /* Thousands of sessions: rows off screen are not laid out or painted. */
   content-visibility: auto;
-  contain-intrinsic-size: auto 42px;
+  contain-intrinsic-size: auto 28px;
 }
 .session-row:hover {
   background: color-mix(in srgb, var(--accent) 6%, var(--bg-2));
@@ -605,12 +676,55 @@ kbd.word {
   color: var(--proto);
   background: color-mix(in srgb, var(--proto) 14%, transparent);
 }
+/* In the session list: the protocol written out (SSH, TEL, RDP, FTP…) on a
+   solid badge in its colour; one width, so the names line up. */
+.proto-tag {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 17px;
+  border-radius: 2px;
+  background: var(--proto);
+  color: #0b1018;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1;
+}
 .srow-text {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
   line-height: 1.25;
+}
+/* One line per session: the name, then the address after it. */
+.session-row .srow-text {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 8px;
+}
+.session-row .sname {
+  flex: 0 1 auto;
+  min-width: 3em;
+}
+.session-row .shost {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 11px;
+}
+/* What the search matched reads at full strength, also inside the muted address. */
+.session-row mark.term-hit {
+  color: var(--text);
+  font-weight: 600;
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.session-row .row-go {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
 }
 .sname,
 .shost {
@@ -625,6 +739,102 @@ kbd.word {
   font-size: 11.5px;
   color: var(--muted);
   font-family: var(--mono);
+}
+/* Every title as a tooltip that shows almost at once (tooltip.ts). */
+.fast-tip {
+  position: fixed;
+  z-index: 10000;
+  max-width: 320px;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-1);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+/* The hover card of a session row: shown at once, beside the sidebar. */
+.session-tip {
+  position: fixed;
+  z-index: 900;
+  min-width: 220px;
+  max-width: 360px;
+  padding: 9px 11px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--bg-1);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+  font-size: 12px;
+  pointer-events: none;
+}
+.session-tip .tip-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 7px;
+  min-width: 0;
+}
+.session-tip .tip-head b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+.session-tip .tip-proto {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 2px;
+  background: var(--proto);
+  color: #0b1018;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.session-tip dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 3px 12px;
+  margin: 0;
+}
+.session-tip dt {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.session-tip dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+.session-tip dd.mono {
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+.session-tip dd.notes {
+  white-space: pre-line;
+  color: var(--text-2);
+}
+.session-tip dd .row-open {
+  display: inline-block;
+  margin-right: 6px;
+  vertical-align: 1px;
+}
+.session-tip .tip-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid var(--line);
+  color: var(--danger);
+}
+.session-tip .tip-alert svg {
+  flex: none;
+  margin-top: 2px;
 }
 /* A session pinned to the home screen: a quiet mark before the connect button. */
 .row-pin {
@@ -725,9 +935,92 @@ kbd.word {
   border-bottom: 1px solid var(--line);
   overflow-x: auto;
   scrollbar-width: none;
+  /* A tab scrolled into view clears the shade, the pinned "+" and the tab list button. */
+  scroll-padding-inline: 24px 82px;
 }
 #tabbar::-webkit-scrollbar {
   display: none;
+}
+/* After the last tab: open another (the command palette). Pinned to the right
+   end when the tabs overflow, so it is never scrolled away. */
+.tab-new {
+  position: sticky;
+  right: 0;
+  z-index: 2;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  border: 0;
+  background: var(--bg-1);
+  color: var(--muted);
+  cursor: pointer;
+}
+/* Before the "+" while the tabs overflow: all of them in a menu. Pinned
+   beside it; it carries the right shade. */
+.tab-list {
+  position: sticky;
+  right: 38px;
+  z-index: 2;
+  flex: none;
+  display: none;
+  place-items: center;
+  width: 30px;
+  border: 0;
+  border-left: 1px solid var(--line);
+  background: var(--bg-1);
+  color: var(--muted);
+  cursor: pointer;
+}
+#tabbar.overflowing .tab-list {
+  display: grid;
+}
+.tab-list:hover {
+  background: var(--bg-2);
+  color: var(--text);
+}
+.tab-list:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+/* More tabs past an edge: a shade on that side (classes set by the workspace). */
+.tab-edge {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  flex: none;
+  width: 0;
+}
+.tab-edge::after,
+.tab-list::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 24px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.tab-edge::after {
+  left: 0;
+  background: linear-gradient(to right, rgb(0 0 0 / 0.6), transparent);
+}
+.tab-list::before {
+  right: 100%;
+  background: linear-gradient(to left, rgb(0 0 0 / 0.6), transparent);
+}
+#tabbar.more-left .tab-edge::after,
+#tabbar.more-right .tab-list::before {
+  opacity: 1;
+}
+.tab-new:hover {
+  background: var(--bg-2);
+  color: var(--text);
+}
+.tab-new:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 /* No open tabs: the home screen needs no empty strip above it. */
 #tabbar:not(:has(.tab)) {
@@ -893,8 +1186,28 @@ kbd.word {
   align-items: center;
   justify-content: center;
   gap: 6px;
+  padding: 16px;
+  text-align: center;
   color: var(--muted);
   background: var(--bg-1);
+}
+.slot-empty p {
+  margin: 0;
+}
+/* The tabs to show here, and "세션 열기…". */
+.slot-picks {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  max-width: 420px;
+  margin: 6px 0 4px;
+}
+.slot-picks .btn > span {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ==========================================================================
@@ -939,7 +1252,7 @@ kbd.word {
   gap: 5px;
   height: 22px;
   padding: 0 8px;
-  border-radius: 6px;
+  border-radius: 2px;
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.3px;
@@ -962,7 +1275,7 @@ kbd.word {
 .view-state {
   font-size: 11px;
   padding: 1px 8px;
-  border-radius: 10px;
+  border-radius: 2px;
   flex: none;
   background: var(--bg-3);
   color: var(--text-2);
@@ -998,11 +1311,14 @@ kbd.word {
 .view-actions .tool {
   white-space: nowrap;
 }
-.view-bar.bar-icons .view-actions .tool > span {
+.view-bar.bar-icons .view-actions .tool > span,
+.view-bar.bar-compact .view-actions .tool > span.minor {
   display: none;
 }
-.view-bar.bar-scroll .view-actions {
-  scrollbar-width: thin;
+/* Buttons that do not fit even as icons: in the "더 보기" menu (fitToolbar). */
+.view-actions > [data-over],
+.view-actions > .bar-more:not([data-need]) {
+  display: none;
 }
 @container (max-width: 680px) {
   .view-endpoint,
@@ -1112,6 +1428,11 @@ kbd.word {
   outline: 0;
   background: transparent;
   padding: 4px;
+  /* What is typed reads clearly; the bar itself is muted (its count, icons). */
+  color: var(--text);
+}
+.find-bar input::placeholder {
+  color: var(--muted);
 }
 /* A regular expression that does not parse (while it is being typed). */
 .find-bar input.invalid,
@@ -1191,7 +1512,7 @@ kbd.word {
   flex: 0 0 auto;
   min-width: 18px;
   padding: 0 5px;
-  border-radius: 9px;
+  border-radius: 2px;
   background: var(--accent);
   color: var(--accent-ink);
   font-size: 11px;
@@ -1214,6 +1535,7 @@ kbd.word {
   background: var(--bg-0);
 }
 .pane {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -1227,6 +1549,24 @@ kbd.word {
 }
 .files-view {
   container-type: inline-size;
+}
+/* Over the pane a drag from the other list would land on: what dropping does. */
+.drop-hint {
+  display: none;
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: color-mix(in srgb, var(--bg-1) 72%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+  pointer-events: none;
+}
+.pane.drop-target .drop-hint {
+  display: flex;
 }
 /* Narrow file view (e.g. in a split slot): stack local above remote. */
 @container (max-width: 760px) {
@@ -1320,6 +1660,8 @@ kbd.word {
   border: 0;
   outline: 0;
   background: transparent;
+  /* What is typed reads clearly; only the icon and the hint are dim. */
+  color: var(--text);
   font-size: 12px;
 }
 @container (max-width: 420px) {
@@ -1414,7 +1756,7 @@ kbd.word {
   font-size: 10px;
   color: var(--muted);
   border: 1px solid var(--line-2);
-  border-radius: 4px;
+  border-radius: 2px;
   padding: 0 4px;
 }
 .file-row .ico {
@@ -1443,8 +1785,9 @@ kbd.word {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
-  padding: 48px 0;
+  gap: 6px;
+  /* Low enough that its button stays in view in a short pane (two panes on a laptop). */
+  padding: 24px 0;
   color: var(--muted);
 }
 .pane-foot {
@@ -1488,15 +1831,28 @@ kbd.word {
 .transfers-toggle b {
   font-size: 11px;
   padding: 0 7px;
-  border-radius: 10px;
+  border-radius: 2px;
   background: var(--bg-3);
 }
 .transfers-toggle b.active {
   background: var(--accent);
   color: var(--accent-ink);
 }
-.transfers.collapsed .transfer-list {
+.transfers.collapsed .transfer-list,
+.transfers.collapsed .transfer-empty,
+.transfer-list:not(:empty) + .transfer-empty {
   display: none;
+}
+/* Opened with nothing in it: what goes there, and how. */
+.transfer-empty {
+  margin: 0;
+  padding: 4px 12px 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+/* Nothing to clear yet. */
+.transfers:has(.transfer-list:empty) [data-clear] {
+  visibility: hidden;
 }
 .transfer-list {
   overflow-y: auto;
@@ -1558,6 +1914,25 @@ kbd.word {
 .job-cancelled {
   opacity: 0.6;
 }
+/* The computer a login prompt is for (rdp.ts). */
+.login-target {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-weight: 600;
+  color: var(--text);
+}
+.login-target .ico {
+  flex: none;
+  color: var(--accent);
+}
+.login-target span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 /* ---- RDP ------------------------------------------------------------------- */
 .rdp-screen {
@@ -1613,6 +1988,61 @@ kbd.word {
 }
 .risk-rule input.invalid {
   border-color: var(--danger);
+}
+/* A trigger row: on/off, pattern, action, text to send, delete (five
+   columns; the rule grid above has four and wrapped the delete button). */
+.risk-rule.trigger-rule {
+  grid-template-columns: 22px minmax(0, 1.3fr) 104px minmax(0, 1fr) 30px;
+}
+.trigger-rule input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  justify-self: center;
+}
+/* A send text of spaces only: a space mark where the box would look empty. */
+.trigger-rule input.space-only {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%236f7890' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M2 9v3h12V9'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: 18px center;
+  background-size: 14px 14px;
+}
+/* Example triggers offered while there are none (settings.ts). */
+.trigger-examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+/* Settings' "try a command" box above the rules (settings.ts runTest): kept
+   in view while the list scrolls to the rule it hits. */
+.risk-test {
+  position: sticky;
+  /* Over the pane's top padding too, no row showing above it. */
+  top: -18px;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 18px 0 8px;
+  margin-top: -12px;
+  background: var(--bg-1);
+}
+.risk-test-block {
+  color: var(--danger);
+  font-weight: 600;
+}
+.risk-test-warn {
+  color: var(--warn);
+  font-weight: 600;
+}
+.risk-test-ok {
+  color: var(--ok);
+}
+.risk-rule.hit {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 2px;
 }
 .lang-select {
   width: auto;
@@ -2001,8 +2431,13 @@ kbd.word {
 }
 .home-cols {
   display: grid;
-  grid-template-columns: 1.4fr 1fr;
+  /* minmax(0, …): a long German button row on the right no longer takes the
+     width of the recent list, whose names then broke over three lines. */
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
   gap: 32px;
+}
+.home-cols .row {
+  flex-wrap: wrap;
 }
 .recent {
   display: flex;
@@ -2035,8 +2470,10 @@ kbd.word {
   font-family: var(--mono);
 }
 .ri-time {
+  flex: none;
   font-size: 11.5px;
   color: var(--muted);
+  white-space: nowrap;
 }
 /* A device that sent a Syslog alert or stopped answering a continuous ping. */
 .recent-item.alerted {
@@ -2047,7 +2484,7 @@ kbd.word {
 .ri-fail {
   font-size: 11px;
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: 2px;
   white-space: nowrap;
   color: var(--danger);
   background: var(--danger-soft);
@@ -2105,8 +2542,34 @@ kbd.word {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.sb-left > .sb-dot {
+/* What gives way when the bar is narrow: first the device the monitor
+   recognised, then the resource chip (its meters, then its end). The
+   protocol, address, state, time and size stay whole (an "S…" for SSH or
+   "연결…" says nothing). */
+.sb-left > * {
   flex: none;
+}
+.sb-left > [data-i18n-skip] {
+  /* Kept whole (a pixel off its width would already end it in "…"); only a
+     very long name is cut. */
+  max-width: 32ch;
+}
+.sb-left > .sb-device {
+  flex: 0 100 auto;
+  min-width: 34px;
+}
+.sb-left > .sb-monitor.stats {
+  flex: 0 1 auto;
+  min-width: 120px;
+}
+/* Narrowed, its meters get shorter; the figures stay whole (they ran into the
+   next label). */
+.sb-monitor.stats > * {
+  flex: none;
+}
+.sb-monitor.stats > .sb-meter {
+  flex: 0 1 44px;
+  min-width: 14px;
 }
 .sb-right {
   flex: none;
@@ -2225,6 +2688,14 @@ kbd.word {
 .danger-text {
   color: #fecaca;
 }
+/* What to do, in plain words, under a first-connection key or certificate prompt. */
+.first-hint {
+  display: block;
+  padding: 8px 10px;
+  border-left: 3px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+}
 code.fp {
   display: inline-block;
   margin-top: 4px;
@@ -2316,6 +2787,10 @@ code.fp {
 .field input,
 .field select,
 .field textarea,
+.nettools-form input:not([type="checkbox"]),
+.nettools-form select,
+.syslog-file input[name="file"],
+.syslog-tools select,
 .risk-rule input,
 .risk-rule select,
 .lang-select,
@@ -2330,12 +2805,80 @@ code.fp {
   outline: none;
   transition: border-color 0.12s, box-shadow 0.12s;
 }
+/* A search box looks like one (the session list's has the same magnifier):
+   drawn behind the text, so no markup changes in the lists that use it. */
+input[type="search"].list-search {
+  padding-left: 30px;
+  background: var(--bg-0) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236f7890' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E") no-repeat 10px center / 14px 14px;
+}
+/* The field that stopped a dialog's action (ui.ts flagField): in a labelled
+   field, or a bare box of a dialog's tool row (network tools), over the
+   row's own border either way. */
+.field .field-error,
+.field .field-error:focus,
+.modal .field-error.field-error,
+.modal .field-error.field-error:focus {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 25%, transparent);
+}
+/* The eye button over a dialog's password box (ui.ts addPasswordEyes). */
+.field:has(> .pw-eye) {
+  position: relative;
+}
+.field > input:has(+ .pw-eye) {
+  padding-right: 36px;
+}
+.pw-eye {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.pw-eye:hover,
+.pw-eye[aria-pressed="true"] {
+  color: var(--text);
+}
+.pw-eye:hover {
+  background: var(--bg-3);
+}
+/* A dialog's text box or list that no rule above styles (one in a row of
+   controls rather than a .field: the shortcuts search, ...) still looks like
+   the others, never the browser's grey inset box. Zero specificity: any
+   control styled on purpose, and the boxes drawn by a wrapper (a search with
+   its icon), keep their own look. */
+:where(.modal)
+  :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="hidden"]), select, textarea):where(
+    :not(.side-search *, .pane-filter *)
+  ) {
+  padding: 5px 10px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius);
+  background: var(--bg-0);
+  outline: none;
+}
+:where(.modal)
+  :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="hidden"]), select, textarea):where(
+    :not(.side-search *, .pane-filter *)
+  ):focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
 .field textarea {
   height: auto;
   padding: 8px 10px;
   resize: vertical;
 }
 .field select option,
+.nettools-form select option,
+.syslog-tools select option,
 .risk-rule select option,
 .lang-select option {
   background: var(--bg-2);
@@ -2343,6 +2886,10 @@ code.fp {
 .field input:focus,
 .field select:focus,
 .field textarea:focus,
+.nettools-form input:focus,
+.nettools-form select:focus,
+.syslog-file input:focus,
+.syslog-tools select:focus,
 .list-search:focus,
 .risk-rule input:focus,
 .risk-rule select:focus,
@@ -2419,6 +2966,13 @@ code.fp {
   color: var(--text-2);
   cursor: pointer;
 }
+/* "Optional · defaults if left alone": a first-time user may skip the section. */
+.advanced summary .sum-hint {
+  margin-left: 8px;
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--muted);
+}
 .advanced[open] {
   padding-bottom: 14px;
 }
@@ -2435,6 +2989,15 @@ code.fp {
   display: grid;
   grid-template-columns: 200px minmax(0, 1fr);
   gap: 18px;
+}
+/* The session editor keeps one height: picking another protocol (a shorter
+   form) does not move the dialog and its buttons under the pointer. */
+.modal:has(> .modal-body > .editor) {
+  height: min(720px, calc(100vh - 48px));
+}
+.modal:has(> .modal-body > .editor) > .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
 }
 .proto-pick {
   display: flex;
@@ -2497,6 +3060,49 @@ code.fp {
 .vault-detail {
   min-width: 0;
 }
+/* As tall as its tallest form (an SSH key with its public key): the dialog,
+   centred, no longer jumps up and down between a password and a key. */
+.vault-creds {
+  min-height: 450px;
+}
+/* The snippet manager: one height whatever the search leaves in its list (the
+   dialog, centred, does not jump as one types), the list scrolling in its own
+   column so the form beside it stays in view. */
+.modal:has(> .modal-body > .vault-snips) {
+  height: min(700px, calc(100vh - 48px));
+}
+.modal:has(> .modal-body > .vault-snips) > .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.vault-snips {
+  flex: 1 1 auto;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+}
+.vault-snips .vault-list,
+.vault-snips .vault-detail {
+  min-height: 0;
+}
+.vault-snips .vault-items {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+.vault-snips .vault-items > *,
+.vault-snips .vault-list > :not(.vault-items) {
+  flex: none;
+}
+.vault-snips .vault-detail {
+  overflow-y: auto;
+}
+/* "20자" beside the password, not a box as wide as the password. */
+.vault-detail select[name="pwlen"] {
+  flex: none;
+  width: auto;
+}
 .vault-list {
   display: flex;
   flex-direction: column;
@@ -2541,10 +3147,17 @@ code.fp {
 .vault-item .ico {
   color: var(--accent);
 }
-.vault-item span {
+.vault-item > span {
   display: flex;
   flex-direction: column;
   min-width: 0;
+}
+/* Name and kind · user name on one line each, cut short when too long. */
+.vault-item > span > b,
+.vault-item > span > small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .vault-item small {
   color: var(--muted);
@@ -2823,6 +3436,17 @@ mark.term-hit {
   gap: 8px;
   align-items: flex-end;
 }
+/* A dialog is open (#app is inert): its buttons sit at the bottom right, where
+   a toast would cover one, and a click there would only close the toast. Top
+   centre is over the dialog title row, which holds no button there. */
+#app[inert] ~ #toasts {
+  top: 12px;
+  right: auto;
+  bottom: auto;
+  left: 50%;
+  transform: translateX(-50%);
+  align-items: center;
+}
 /* An action goes on its own line under the message, lined up with its text
    (icon 16 px + gap 10 px), so a long label does not squeeze the message. */
 .toast:has(.toast-action) {
@@ -3000,7 +3624,7 @@ mark.term-hit {
   gap: 5px;
   height: 22px;
   padding: 0 2px 0 8px;
-  border-radius: 11px;
+  border-radius: 2px;
   background: var(--accent-soft);
   color: var(--accent);
   font-size: 11.5px;
@@ -3355,7 +3979,14 @@ mark.term-hit {
   gap: 8px;
 }
 .syslog-filter {
-  width: 170px;
+  width: 130px;
+}
+/* The severity list sits in the row of small buttons: their height, its own width. */
+.syslog-tools select {
+  width: auto;
+  height: 26px;
+  padding: 0 6px;
+  font-size: 12px;
 }
 .syslog-count {
   flex: 1;
@@ -3433,7 +4064,7 @@ mark.term-hit {
   gap: 6px;
   padding: 4px 12px;
   border: 0;
-  border-radius: 999px;
+  border-radius: 2px;
   background: var(--accent);
   color: var(--accent-ink);
   font-size: 12px;
@@ -3490,7 +4121,7 @@ mark.term-hit {
   color: var(--accent);
   padding: 2px 9px 2px 7px;
   border: 0;
-  border-radius: 999px;
+  border-radius: 2px;
   background: var(--accent-soft);
   cursor: pointer;
   white-space: nowrap;
@@ -3699,8 +4330,12 @@ mark.term-hit {
 }
 .nettools-tabs {
   align-self: flex-start;
+  /* Longer names (English, German) take a second row, each on one line. */
+  flex-wrap: wrap;
+  max-width: 100%;
 }
 .nettools-tabs button {
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -3710,6 +4345,12 @@ mark.term-hit {
 .nettools-extra {
   max-width: 220px;
 }
+.nettools-cap {
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
 .nettools-extra[type="number"] {
   max-width: 80px;
 }
@@ -3717,9 +4358,11 @@ mark.term-hit {
 .nettools-extra:disabled {
   opacity: 0.45;
 }
+/* One height, empty or full: the subnet calculator answers as one types, and
+   a result coming and going (or another tool picked) no longer moves the
+   dialog, centred, up and down under the typing. */
 .nettools-out {
-  min-height: 160px;
-  max-height: 340px;
+  height: 340px;
   overflow: auto;
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -3728,6 +4371,33 @@ mark.term-hit {
 }
 .nettools-out p {
   margin: 0;
+}
+.nettools-empty {
+  display: grid;
+  gap: 8px;
+}
+.nettools-examples {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.nettools-example {
+  padding: 2px 7px;
+  border: 1px solid var(--line-2);
+  border-radius: 2px;
+  background: var(--bg-3);
+  color: var(--text-2);
+  font: 12px var(--mono);
+  cursor: pointer;
+}
+.nettools-example:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.nettools-example:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 .nettools-out pre {
   margin: 0;
@@ -3858,11 +4528,13 @@ mark.term-hit {
 .watch-chart rect.lost {
   fill: color-mix(in srgb, var(--danger) 70%, transparent);
 }
+/* Its full height from the first line: the watch window, centred, does not
+   creep up a line at a time as the first changes come in. */
 .watch-log {
   list-style: none;
   margin: 8px 0 0;
   padding: 0;
-  max-height: 150px;
+  height: 150px;
   overflow: auto;
   font-size: 12.5px;
 }
@@ -4027,6 +4699,20 @@ mark.term-hit {
   flex: 1;
   min-width: 0;
 }
+/* The SSH server line: its icon (a block svg) beside the name, not a line
+   of its own above it. */
+.tunnel-main > .muted {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.tunnel-main > .muted > [data-i18n-skip] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .tunnel-grid {
   display: grid;
   grid-template-columns: 1fr 1fr 110px;
@@ -4034,6 +4720,32 @@ mark.term-hit {
 }
 .tunnel-new h4 {
   margin: 4px 0 0;
+}
+/* The form as the way a connection goes, under the fields. */
+.tunnel-route {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.tunnel-route code {
+  max-width: 30ch;
+  overflow: hidden;
+  padding: 2px 7px;
+  border: 1px solid var(--line-2);
+  border-radius: 2px;
+  background: var(--bg-3);
+  color: var(--text);
+  font: 12px var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tunnel-route .ph {
+  color: var(--muted);
+}
+.tunnel-arrow {
+  color: var(--muted);
 }
 .spinner.sm {
   display: inline-block;
@@ -4167,6 +4879,10 @@ mark.term-hit {
   color: var(--text);
   text-decoration: underline;
 }
+.sb-ver,
+.sb-detail {
+  color: var(--muted);
+}
 .sb-meter {
   display: inline-block;
   width: 44px;
@@ -4198,7 +4914,7 @@ mark.term-hit {
   right: 18px;
   z-index: 5;
   padding: 4px 10px;
-  border-radius: 6px;
+  border-radius: 2px;
   background: var(--bg-3);
   border: 1px solid var(--line-2);
   color: var(--text);
@@ -4261,6 +4977,14 @@ mark.term-hit {
   color: var(--accent);
   font-weight: 600;
 }
+/* A file system 90% full or more; 80% or more. */
+.top-view .top-full {
+  color: var(--danger);
+  font-weight: 600;
+}
+.top-view .top-high {
+  color: var(--warn);
+}
 .top-error {
   color: var(--danger);
 }
@@ -4302,8 +5026,27 @@ mark.term-hit {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The name itself ends in "…" when cut (a flex box does not show one for its
+   text); the whole of it is in the title. */
+.sb-device > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .device-tool[hidden] {
   display: none;
+}
+/* Its place kept until the device is read again (the terminal view). */
+.device-tool.pending {
+  visibility: hidden;
+}
+/* The log's whole path, its folder's button after it. */
+.log-preview b {
+  word-break: break-all;
+}
+.log-preview .btn {
+  margin-left: 8px;
+  vertical-align: middle;
 }
 
 /* RDP: remote files being downloaded for a paste. */
@@ -4311,7 +5054,7 @@ mark.term-hit {
   font-size: 12px;
   color: var(--accent);
   padding: 2px 8px;
-  border-radius: 999px;
+  border-radius: 2px;
   background: var(--accent-soft);
   white-space: nowrap;
 }
@@ -4337,7 +5080,22 @@ mark.term-hit {
 .help-nav .side-search {
   margin: 0 0 8px;
 }
-.help-nav button {
+/* Under the search box while it finds something: "2 / 5" and up/down. */
+.help-find {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: -4px 0 6px;
+  padding-left: 10px;
+}
+.help-find[hidden] {
+  display: none;
+}
+.help-find > span {
+  flex: 1;
+  font-variant-numeric: tabular-nums;
+}
+.help-nav > button {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -4351,15 +5109,15 @@ mark.term-hit {
   text-align: left;
   cursor: pointer;
 }
-.help-nav button:hover {
+.help-nav > button:hover {
   background: var(--bg-3);
   color: var(--text);
 }
-.help-nav button.on {
+.help-nav > button.on {
   background: var(--accent-soft);
   color: var(--accent);
 }
-.help-nav button[hidden] {
+.help-nav > button[hidden] {
   display: none;
 }
 .help-body {
@@ -4406,7 +5164,7 @@ mark.term-hit {
 .help-toc button {
   padding: 2px 10px;
   border: 1px solid var(--line-2);
-  border-radius: 999px;
+  border-radius: 2px;
   background: var(--bg-2);
   color: var(--text-2);
   font: inherit;
@@ -4550,9 +5308,30 @@ mark.term-hit {
 .log-session[hidden] {
   display: none;
 }
+/* The log placeholders, each a button that types its code (logOptions.ts). */
 .log-tokens {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
   margin: 0;
-  line-height: 1.6;
+}
+.log-tokens > .muted {
+  margin-right: 2px;
+}
+.log-token {
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--line-2);
+  border-radius: 2px;
+  background: var(--bg-2);
+  color: var(--text-2);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.log-token:hover {
+  border-color: var(--accent);
+  color: var(--text);
 }
 
 /* Bulk edit: a checkbox per field enables it. */
@@ -4632,7 +5411,7 @@ mark.term-hit {
   align-items: center;
   gap: 2px;
   padding: 1px 2px 1px 6px;
-  border-radius: 6px;
+  border-radius: 2px;
   background: var(--bg-2);
   white-space: nowrap;
 }
@@ -4726,6 +5505,11 @@ mark.term-hit {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+/* Nothing found: its button at its own width, not a bar across the page. */
+.settings-results [data-clear-search] {
+  align-self: flex-start;
+  margin-top: 6px;
 }
 .settings-hit {
   display: flex;
@@ -5328,7 +6112,7 @@ mark.term-hit {
   max-width: 100%;
   padding: 2px 4px 2px 6px;
   border: 1px solid var(--line-2);
-  border-radius: 6px;
+  border-radius: 2px;
   background: var(--bg-2);
   font-size: 11.5px;
   color: var(--text-2);
@@ -5570,6 +6354,22 @@ body.ai-resizing .xterm {
   flex: none;
   color: var(--text-2);
 }
+/* An icon takes the width of a session's protocol badge: the names line up. */
+.cmdk-item > .ico {
+  margin: 0 9.5px;
+}
+/* How to use the list, for anyone opening it the first time. */
+.cmdk-foot {
+  display: flex;
+  gap: 14px;
+  padding: 7px 14px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.cmdk-foot kbd {
+  margin-right: 2px;
+}
 .cmdk-text {
   flex: 1;
   min-width: 0;
@@ -5594,11 +6394,37 @@ body.ai-resizing .xterm {
   flex: none;
   color: var(--muted);
 }
+/* Where the kind of entry changes: sessions, commands, snippets… */
+.cmdk-group {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 8px 10px 3px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.cmdk-group:first-child {
+  padding-top: 2px;
+}
+.cmdk-group small {
+  margin-left: auto;
+  font-weight: 400;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
 .cmdk-empty {
   padding: 20px;
   text-align: center;
   color: var(--muted);
   font-size: 13px;
+}
+/* Above what is offered for the query, when nothing saved matched it. */
+.cmdk-empty.cmdk-none {
+  padding: 10px 12px 2px;
+  text-align: left;
 }
 
 /* "Caps Lock is on" under a password box (promptDialog). */

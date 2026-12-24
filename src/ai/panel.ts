@@ -1099,11 +1099,10 @@ export class AiPanel {
       updateSettings({ aiRunMode });
       this.draw();
     };
-    const mark = (m: string) => (this.runMode === m ? "Check" : "Circle");
     contextMenu(r.left, r.top - 4, [
-      { label: "읽기 전용 명령은 바로 실행, 나머지는 확인", icon: mark("auto"), action: () => set("auto") },
-      { label: "모든 명령을 실행 전에 확인", icon: mark("confirm"), action: () => set("confirm") },
-      { label: "명령을 실행하지 않음 (제안만)", icon: mark("off"), action: () => set("off") },
+      { label: "읽기 전용 명령은 바로 실행, 나머지는 확인", checked: this.runMode === "auto", action: () => set("auto") },
+      { label: "모든 명령을 실행 전에 확인", checked: this.runMode === "confirm", action: () => set("confirm") },
+      { label: "명령을 실행하지 않음 (제안만)", checked: this.runMode === "off", action: () => set("off") },
     ]);
   }
 

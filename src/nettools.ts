@@ -9,9 +9,19 @@ import { parsePorts, WELL_KNOWN_PORTS } from "./wellKnownPorts";
 import { parseTarget, PROTOCOLS, type Session } from "./model";
 import { STATE_TEXT, type ViewState } from "./workspace";
 import { state } from "./store";
-import { beep, canOsNotify, contextMenu, ensureNotifyPermission, errorText, esc, h, type MenuItem, modal, osNotify, requestAttention, sheetCell, toast } from "./ui";
+import { beep, canOsNotify, contextMenu, ensureNotifyPermission, errorText, esc, flagField, h, type MenuItem, modal, osNotify, requestAttention, sheetCell, tabArrows, toast } from "./ui";
 
 export type NetTool = "ping" | "trace" | "ports" | "dns" | "subnet" | "sweep";
+
+/** Each tool's empty result area: what it does, and inputs to try. */
+const EMPTY_TEXT: Record<NetTool, [string, string[]]> = {
+  ping: ["주소가 응답하는지와 응답 시간을 봅니다. \"계속 보내기\"를 켜면 끊기거나 다시 응답할 때 알려 줍니다.", ["192.168.0.1", "8.8.8.8"]],
+  trace: ["목적지까지 거쳐 가는 라우터(홉)와 구간마다의 응답 시간을 차례로 보여 줍니다.", ["8.8.8.8", "example.com"]],
+  ports: ["TCP 포트가 열려 있는지 확인합니다. 오른쪽 칸에 포트를 쉼표로 나눠 적거나 ssh·https 같은 이름, 8000-8010 같은 범위를 적으세요.", ["192.168.0.1", "example.com"]],
+  dns: ["이름으로 주소나 MX·TXT 같은 레코드를 찾고, 주소를 넣으면 그 주소의 이름을 찾습니다.", ["example.com", "8.8.8.8"]],
+  subnet: ["입력하는 대로 네트워크·브로드캐스트 주소와 쓸 수 있는 주소 범위를 계산합니다. 범위를 넣으면 그 범위를 덮는 CIDR 블록을 구합니다.", ["10.0.0.5/24", "10.0.0.5 255.255.255.0", "10.0.0.5-10.0.0.20", "2001:db8::1/64"]],
+  sweep: ["네트워크나 범위 안의 주소마다 ping을 보내 응답하는 주소와 비어 있는 주소를 찾습니다 (한 번에 /22, 주소 1024개까지).", ["192.168.0.0/24", "192.168.0.50-192.168.0.80"]],
+};
 
 /** An IPv4 address as typed ("10.0.0.1"): the echo tools take only these. */
 export const isIPv4 = (a: string) => /^\d{1,3}(?:\.\d{1,3}){3}$/.test(a) && a.split(".").every((o) => Number(o) <= 255);
@@ -562,24 +572,25 @@ export function openNetworkTools(initialHost = "", initialTool: NetTool = "ping"
     width: 640,
     body: `<div class="nettools">
         <div class="seg nettools-tabs" role="tablist">
-          <button data-tool="ping" class="on">${icon("Activity", 14)}Ping</button>
-          <button data-tool="trace">${icon("Waypoints", 14)}경로 추적</button>
-          <button data-tool="ports">${icon("Unplug", 14)}포트 확인</button>
-          <button data-tool="dns">${icon("Globe", 14)}DNS 조회</button>
-          <button data-tool="subnet">${icon("Network", 14)}서브넷 계산</button>
-          <button data-tool="sweep">${icon("Radar", 14)}IP 스캔</button>
+          <button type="button" role="tab" aria-selected="true" data-tool="ping" class="on">${icon("Activity", 14)}Ping</button>
+          <button type="button" role="tab" aria-selected="false" data-tool="trace">${icon("Waypoints", 14)}경로 추적</button>
+          <button type="button" role="tab" aria-selected="false" data-tool="ports">${icon("Unplug", 14)}포트 확인</button>
+          <button type="button" role="tab" aria-selected="false" data-tool="dns">${icon("Globe", 14)}DNS 조회</button>
+          <button type="button" role="tab" aria-selected="false" data-tool="subnet">${icon("Network", 14)}서브넷 계산</button>
+          <button type="button" role="tab" aria-selected="false" data-tool="sweep">${icon("Radar", 14)}IP 스캔</button>
         </div>
         <form class="form nettools-form" autocomplete="off" novalidate>
           <div class="inline">
             <input name="host" placeholder="호스트 또는 IP (예: 192.168.0.1)" spellcheck="false" value="${esc(initialHost)}" list="${hostListId}"/>
             <datalist id="${hostListId}" data-i18n-skip>${savedHostOptions()}</datalist>
+            <span class="nettools-cap" aria-hidden="true">보낼 횟수</span>
             <input name="extra" class="nettools-extra" spellcheck="false"/>
             <select name="dnsType" class="nettools-extra" title="레코드 종류" hidden><option value="">A · AAAA</option><option>MX</option><option>TXT</option><option>CNAME</option><option>NS</option><option>SOA</option><option>SRV</option><option value="ALL">모두</option></select>
             <label class="check nettools-cont" title="중지할 때까지 1초마다 보내고, 끊기거나 다시 응답하면 알립니다"><input type="checkbox" name="cont"/>계속 보내기</label>
             <button type="submit" class="btn btn-primary" data-run>${icon("Play", 14)}실행</button>
           </div>
         </form>
-        <div class="nettools-out" role="log"><p class="muted">결과가 여기에 표시됩니다.</p></div>
+        <div class="nettools-out" role="log"></div>
       </div>`,
     footer: `<button class="btn" data-close>닫기</button><button class="btn" data-watch-hits hidden>${icon("Radar", 14)}응답한 주소 지켜보기</button><button class="btn" data-copy-free hidden>${icon("Copy", 14)}응답 없는 주소 복사</button><button class="btn" data-copy-result hidden>${icon("Copy", 14)}결과 복사</button>`,
     onClose: () => {
@@ -599,6 +610,9 @@ export function openNetworkTools(initialHost = "", initialTool: NetTool = "ping"
   const dnsType = form.querySelector<HTMLSelectElement>("[name=dnsType]")!;
   const cont = form.querySelector<HTMLInputElement>("[name=cont]")!;
   const contBox = form.querySelector<HTMLElement>(".nettools-cont")!;
+  // What the small box beside the address is for, written before it (its
+  // tooltip alone left a bare "4" or "30" to guess at).
+  const extraCap = form.querySelector<HTMLElement>(".nettools-cap")!;
   // A count means nothing to a ping that goes on until stopped.
   cont.addEventListener("change", () => (extra.disabled = cont.checked));
   const out = m.root.querySelector<HTMLElement>(".nettools-out")!;
@@ -652,8 +666,14 @@ export function openNetworkTools(initialHost = "", initialTool: NetTool = "ping"
     toast("결과를 복사했습니다", "success", 1500);
   });
 
+  /** No results yet: what the tool does and what it takes, the examples
+   * buttons that put themselves in the address box (the box's own hint is
+   * one line, too narrow for the forms a range or a list takes). */
   const placeholder = () => {
-    out.innerHTML = `<p class="muted">결과가 여기에 표시됩니다.</p>`;
+    const [what, examples] = EMPTY_TEXT[tool];
+    out.innerHTML = `<div class="nettools-empty" data-empty><p class="muted">${esc(what)}</p><p class="nettools-examples"><span class="muted small">예:</span>${examples
+      .map((x) => `<button type="button" class="nettools-example" data-example="${esc(x)}" data-i18n-skip title="주소 칸에 넣기">${esc(x)}</button>`)
+      .join("")}</p></div>`;
     copyBtn.hidden = true;
     freeBtn.hidden = watchBtn.hidden = true;
   };
@@ -779,6 +799,13 @@ export function openNetworkTools(initialHost = "", initialTool: NetTool = "ping"
     if (tool === "subnet") calculate(false);
     else if (tool === "sweep") mirrorPrefix();
   });
+  out.addEventListener("click", (e) => {
+    const b = (e.target as Element).closest<HTMLElement>("[data-example]");
+    if (!b) return;
+    host.value = b.dataset.example ?? "";
+    host.dispatchEvent(new Event("input"));
+    host.focus();
+  });
   // A column of networks pasted from a route table or a spreadsheet: the
   // one-line box would turn its line breaks into spaces, which separate only
   // entries that each carry a prefix, so they become ", " (a list) instead.
@@ -805,13 +832,18 @@ export function openNetworkTools(initialHost = "", initialTool: NetTool = "ping"
     const was = tool;
     tool = t;
     if (was === "sweep" && t !== "sweep" && swept !== null) kept = [...out.childNodes];
-    m.root.querySelectorAll<HTMLElement>("[data-tool]").forEach((b) => b.classList.toggle("on", b.dataset.tool === t));
+    m.root.querySelectorAll<HTMLElement>("[data-tool]").forEach((b) => {
+      b.classList.toggle("on", b.dataset.tool === t);
+      b.setAttribute("aria-selected", String(b.dataset.tool === t));
+    });
     extra.hidden = t === "dns";
     dnsType.hidden = t !== "dns";
     extra.disabled = false;
     contBox.hidden = t !== "ping";
+    extraCap.textContent = { ping: "보낼 횟수", trace: "최대 홉 수", ports: "포트", dns: "종류", subnet: "접두사", sweep: "접두사" }[t];
     if (t !== "sweep") freeBtn.hidden = watchBtn.hidden = true;
-    host.placeholder = t === "subnet" ? "IPv4·IPv6 주소, 범위 또는 여러 네트워크 (예: 10.0.0.5/24, 2001:db8::1/64, 10.0.0.5-10.0.0.20)" : t === "sweep" ? "네트워크 또는 범위 (예: 192.168.0.0/24, 192.168.0.50-192.168.0.80)" : "호스트 또는 IP (예: 192.168.0.1)";
+    // One line that fits the box; the other forms are under it, as examples.
+    host.placeholder = t === "subnet" ? "주소/접두사, 범위 또는 IPv6" : t === "sweep" ? "네트워크 또는 범위 (예: 192.168.0.0/24)" : t === "dns" ? "도메인 이름 또는 IP" : "호스트 또는 IP (예: 192.168.0.1)";
     const withPrefix = (x: NetTool) => x === "subnet" || x === "sweep";
     if (withPrefix(was) && !withPrefix(t)) {
       // "10.0.0.5/24" is not a host ping or the port check can take, nor is
@@ -870,10 +902,13 @@ export function openNetworkTools(initialHost = "", initialTool: NetTool = "ping"
       extra.value = DEFAULT_PORTS;
       extra.title = "포트 또는 서비스 이름 (쉼표, 범위 8000-8010, 예: ssh, https, rdp)";
     }
+    // The empty state is the tool's own.
+    if (!out.firstElementChild || out.querySelector(":scope > [data-empty]")) placeholder();
     host.focus();
   };
   // Not while a run is going: its result would land under the other tool.
   m.root.querySelectorAll<HTMLElement>("[data-tool]").forEach((b) => b.addEventListener("click", () => !busy && setTool(b.dataset.tool as NetTool)));
+  tabArrows(m.root.querySelector<HTMLElement>(".nettools-tabs")!);
 
   /** Ping every host of the subnet (sweep, in the backend): those that
    * answer, and the ones that did not for "copy the free addresses". */
@@ -891,7 +926,19 @@ export function openNetworkTools(initialHost = "", initialTool: NetTool = "ping"
     const typed = /^\d{1,2}$/.test(extra.value.trim()) ? Number(extra.value) : NaN;
     const prefix = parsed?.prefix ?? typed;
     if (range ? !inRange : !parsed || !(prefix >= 22 && prefix <= 32)) {
-      out.innerHTML = `<p class="danger-text">네트워크 주소와 접두사 길이, 또는 주소 범위를 입력하세요. 한 번에 /22(호스트 1022개)나 주소 1024개까지 검사할 수 있습니다 (예: 192.168.0.0/24, 192.168.0.50-192.168.0.80)</p>`;
+      // Too many addresses for one sweep: said so, with the network's first
+      // /22 to sweep instead (one click puts it in the box).
+      const wide = !range && parsed && prefix >= 0 && prefix < 22 ? subnetInfo(parsed.ip, prefix) : null;
+      if (wide) {
+        const part = `${subnetInfo(wide.network, 22).network}/22`;
+        out.innerHTML = `<p class="danger-text">/${prefix} 네트워크는 주소가 ${(2 ** (32 - prefix)).toLocaleString()}개라 한 번에 검사할 수 없습니다. /22(호스트 1022개) 단위로 나눠 검사하세요.</p>
+          <p class="nettools-examples"><span class="muted small">예:</span><button type="button" class="nettools-example" data-example="${esc(part)}" data-i18n-skip title="주소 칸에 넣기">${esc(part)}</button></p>`;
+      } else if (range) {
+        out.innerHTML = `<p class="danger-text">범위의 주소가 1024개보다 많아 한 번에 검사할 수 없습니다. 범위를 나눠 검사하세요.</p>`;
+      } else {
+        if (!host.value.trim()) flagField(host);
+        out.innerHTML = `<p class="danger-text">네트워크 주소와 접두사 길이, 또는 주소 범위를 입력하세요. 한 번에 /22(호스트 1022개)나 주소 1024개까지 검사할 수 있습니다 (예: 192.168.0.0/24, 192.168.0.50-192.168.0.80)</p>`;
+      }
       copyBtn.hidden = freeBtn.hidden = watchBtn.hidden = true;
       return;
     }
@@ -1309,7 +1356,11 @@ export function openNetworkTools(initialHost = "", initialTool: NetTool = "ping"
     // "10.0.0.1:2222" in the port check: that port is the one meant, unless
     // the port list was already changed from its default.
     if (tool === "ports" && parsed?.port && extra.value === DEFAULT_PORTS) extra.value = String(parsed.port);
-    if (!target) return void host.focus();
+    // Run with nothing in the box: said where, not a click that does nothing.
+    if (!target) {
+      flagField(host);
+      return void toast("호스트를 입력하세요", "warn", 2500);
+    }
     if (tool === "ping" && cont.checked) return void runWatch(target);
     if (tool === "trace") return void runTrace(target);
     busy = true;
@@ -1831,7 +1882,7 @@ export function openMultiWatch(sessions: { name: string; host: string; protocol?
   const addIn = m.root.querySelector<HTMLInputElement>("[data-add]")!;
   const add = () => {
     const host = addIn.value.trim();
-    if (!host) return;
+    if (!host) return flagField(addIn);
     if (rows.some((r) => r.host.toLowerCase() === host.toLowerCase())) return void toast("이미 지켜보는 주소입니다", "info");
     if (rows.length >= MAX) return void toast(`처음 ${MAX}개만 지켜봅니다`, "info");
     const names = savedNames();

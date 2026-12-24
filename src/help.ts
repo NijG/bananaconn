@@ -25,9 +25,9 @@ const KO_SECTIONS: HelpSection[] = [
       <h4>바로 접속하기 (빠른 연결)</h4>
       <ol>
         <li>상단 왼쪽의 프로토콜(SSH, Telnet …)을 고릅니다.</li>
-        <li>옆 칸에 <code>사용자@호스트:포트</code>를 입력하고 ${kbd("Enter")}를 누릅니다. 예: <code>root@10.0.0.5</code>, <code>admin@192.168.0.1:2222</code></li>
+        <li>옆 칸에 <code>사용자@호스트:포트</code>를 입력하고 ${kbd("Enter")}를 누릅니다. 예: <code>root@10.0.0.5</code>, <code>admin@192.168.0.1:2222</code> 저장한 세션의 이름(예: <code>CORE-SW</code>)을 그대로 입력하면 그 세션을 엽니다.</li>
         <li>시리얼은 <code>COM3</code> 또는 <code>COM3:115200</code>처럼 입력합니다.</li>
-        <li>주소에 비밀번호를 붙여 넣어도(예: <code>ssh://root:비밀번호@호스트</code>) 비밀번호는 쓰지도 저장하지도 않고, 연결할 때 로그인 창에서 묻습니다. 빠른 연결 기록에도 비밀번호 없이 남습니다. 빠른 연결에 telnet://10.0.0.1처럼 프로토콜이 붙은 주소를 넣으면 그 프로토콜로 연결하고, 왼쪽 프로토콜 선택도 그것으로 바뀝니다. https://처럼 이 앱이 열지 않는 주소는 연결하지 않고 알려 줍니다.</li>
+        <li>주소에 비밀번호를 붙여 넣어도(예: <code>ssh://root:비밀번호@호스트</code>) 비밀번호는 쓰지도 저장하지도 않고, 연결할 때 로그인 창에서 묻습니다. 빠른 연결 기록에도 비밀번호 없이 남습니다. 빠른 연결에 telnet://10.0.0.1처럼 프로토콜이 붙은 주소를 넣으면 그 프로토콜로 연결하고, 왼쪽 프로토콜 선택도 그것으로 바뀝니다. https://처럼 이 앱이 열지 않는 주소는 연결하지 않고 알려 줍니다. 프로토콜 없이 주소만 넣어도 포트가 다른 프로토콜의 기본 포트이면(예: <code>10.0.0.5:3389</code> → RDP, 5900~5909 → VNC) 그 프로토콜로 바꿔 연결하고 알려 줍니다.</li>
         <li>비밀번호 칸에 입력할 때 Caps Lock이 켜져 있으면 칸 아래에 알려 줍니다. 파일 탭이나 리소스 모니터링에서 직접 입력한 사용자 이름으로 로그인이 실패하면, 다시 물을 때 사용자 이름도 고칠 수 있습니다. 직접 입력한 사용자 이름으로 로그인에 성공하면 그 서버를 다음에 열 때 사용자 이름 칸에 미리 채워 둡니다(비밀번호는 저장하지 않으며, 연결은 직접 눌러야 합니다).</li>
         <li>주소 대신 서브넷(10.0.0.0/24, 10.0.0.5 255.255.255.0)을 넣으면 그 대역이 채워진 IP 스캔이 열립니다(실행 버튼을 눌러야 시작). /22보다 넓으면 서브넷 계산이 열립니다.</li>
       </ol>
@@ -86,7 +86,7 @@ const KO_SECTIONS: HelpSection[] = [
         <li><b>탭 닫기</b>: ${kbd("Ctrl+F4")} 또는 ${kbd("Ctrl+Shift+W")}, 탭 가운데 버튼 클릭. 닫기 확인 창에서 ${kbd("Enter")}로 닫고, "다시 묻지 않기"를 체크하면 다음부터 묻지 않습니다(설정에서 다시 켤 수 있음).</li>
         <li><b>같은 세션 하나 더 열기</b>: 탭을 <b>더블클릭</b>합니다. 모니터링용으로 같은 장비에 한 번 더 붙을 때 편합니다. 왼쪽 세션 목록에서 탭이 열려 있는 세션은 이름 오른쪽에 점으로 표시됩니다(초록: 연결됨, 노랑: 연결 중, 빨강: 오류, 회색: 종료됨). 그 세션을 오른쪽 클릭하면 맨 위의 "이 장비의 탭으로 이동"으로 새로 연결하지 않고 열린 탭으로 갑니다.</li>
         <li><b>탭 메뉴</b>: 탭을 오른쪽 클릭하면 다시 연결, 세션 편집(빠른 연결 탭은 세션으로 저장), 주소 복사(user@host:port), 탭 이름 바꾸기(탭을 닫을 때까지 유지, 비우면 원래 이름), 다른 탭 모두 닫기, 오른쪽 탭 모두 닫기를 할 수 있습니다. "열린 탭 목록 복사"는 열린 모든 탭의 이름·프로토콜·주소·상태·연결 시각·장비(앱이 인식한 모델·OS·호스트 이름)를 탭으로 구분한 표로 복사하므로, 엑셀에 붙여 넣어 작업 기록이나 인수인계 문서로 쓸 수 있습니다. 탭에 마우스를 올리면 그 탭이 연결된 시각도 보입니다. 앞에 있는 탭이 연결되어 있으면 상태 표시줄의 "연결됨" 옆에 연결된 지 얼마나 지났는지(예: 1시간 5분)가 분 단위로 표시됩니다. 빠른 연결 탭은 앱이 장비를 인식해 호스트 이름(예: SW-CORE-01)을 알게 되면 주소 대신 그 이름으로 표시되고(주소는 탭에 마우스를 올리면 보임), "세션으로 저장…"에도 그 이름이 채워집니다. 직접 지은 이름은 바꾸지 않습니다. 저장된 세션은 이름이 장비 이름과 다르면 툴바의 장비 버튼 메뉴에 "세션 이름을 장비 이름으로 바꾸기"가 나오며, 고를 때만 바꾸고 알림의 "되돌리기"로 원래 이름으로 돌릴 수 있습니다. 세션 목록에서 세션을 오른쪽 클릭해도(여러 개를 선택하면 한꺼번에) 지난번 연결 때 알아낸 장비 이름으로 바꿀 수 있으며, 연결하지 않고 저장된 이름만 씁니다.</li>
-        <li><b>탭 이동</b>: ${kbd("Ctrl+Tab")} / ${kbd("Ctrl+Shift+Tab")}. 탭이 많으면 탭 줄에서 마우스 휠로 좌우로 넘깁니다. 탭을 끌어 순서를 바꿉니다. 명령 팔레트(${kbd("Ctrl+K")})에 탭 이름이나 주소를 입력하면 이미 열린 탭으로 바로 넘어갑니다. 팔레트에는 최근에 닫은 탭도 나와 골라서 다시 열 수 있고, 상태 표시줄의 "탭 N개"를 눌러도 팔레트가 열립니다. 팔레트에 저장하지 않은 주소(예: root@10.0.0.9:22, telnet://10.0.0.5)를 입력하면 "이 주소로 새 세션 만들기…"와 "네트워크 도구"가 함께 나옵니다. 새 세션은 주소가 채워진 편집 창으로 열리고 저장하기 전에는 연결하지 않으며, 프로토콜은 주소의 telnet:// 같은 앞부분이나 잘 알려진 포트 번호(3389는 RDP 등)로 정해집니다. 팔레트에 "테마"나 테마 이름(예: banana)을 입력하면 터미널 테마가 나오고, 고르면 설정 창을 열지 않고 바로 바뀝니다.</li>
+        <li><b>탭 이동</b>: ${kbd("Ctrl+Tab")} / ${kbd("Ctrl+Shift+Tab")}. 탭이 많으면 탭 줄에서 마우스 휠로 좌우로 넘깁니다. 탭을 끌어 순서를 바꿉니다. 명령 팔레트(${kbd("Ctrl+K")} 또는 ${kbd("Ctrl+Shift+P")})에 탭 이름이나 주소를 입력하면 이미 열린 탭으로 바로 넘어갑니다. 팔레트에는 최근에 닫은 탭도 나와 골라서 다시 열 수 있고, 상태 표시줄의 "탭 N개"를 눌러도 팔레트가 열립니다. 팔레트에 저장하지 않은 주소(예: root@10.0.0.9:22, telnet://10.0.0.5)를 입력하면 "이 주소로 새 세션 만들기…"와 "네트워크 도구"가 함께 나옵니다. 새 세션은 주소가 채워진 편집 창으로 열리고 저장하기 전에는 연결하지 않으며, 프로토콜은 주소의 telnet:// 같은 앞부분이나 잘 알려진 포트 번호(3389는 RDP 등)로 정해집니다. 팔레트에 "테마"나 테마 이름(예: banana)을 입력하면 터미널 테마가 나오고, 고르면 설정 창을 열지 않고 바로 바뀝니다. 팔레트에서 찾는 것이 명령이 아니라 설정이면(예: 글꼴, 폰트, 자동 잠금) 결과 맨 끝의 "설정에서 찾기"를 고르세요. 그 말로 설정을 검색한 결과가 열립니다.</li>
         <li><b>화면 분할</b>: 상단의 한 화면 / 좌우 / 상하 / 4분할 버튼. 탭을 원하는 칸으로 끌어 놓습니다.</li>
         <li>탭의 점 색은 프로토콜, 깜박임은 연결 중, 빨강은 오류를 뜻합니다.</li>
       </ul>`,
@@ -97,7 +97,7 @@ const KO_SECTIONS: HelpSection[] = [
     icon: "SquareTerminal",
     body: `
       <ul>
-        <li><b>복사·붙여넣기</b>: 드래그로 선택하면 바로 복사되고, 오른쪽 클릭으로 붙여넣습니다(설정에서 바꿀 수 있음). ${kbd("Ctrl+C")}는 선택 영역이 있을 때만 복사, 없으면 장비로 전달됩니다. 설정에서 이 동작을 끄면 오른쪽 클릭에 복사·붙여넣기·전체 선택·찾기·화면 지우기 메뉴가 나옵니다. 최근에 복사한 내용 30개는 명령 팔레트의 "클립보드 히스토리"에서 다시 골라 복사할 수 있으며, 위쪽 필터에 낱말을 쓰면 맞는 항목만 남고 Enter로 첫 항목을 복사합니다(비밀번호처럼 보이는 내용은 남기지 않습니다). Ctrl+클릭으로 여러 항목을 고르면 고른 순서가 표시되고, "선택한 N개 복사"로 그 순서대로 한 줄에 하나씩 한꺼번에 복사합니다(여러 장비 주소를 모아 붙여넣을 때). 앱이 만들거나 복사해 주는 비밀번호(자격 증명 보관함의 비밀번호 생성, FTP 서버 창의 비밀번호 복사)는 이 목록에도, Windows 클립보드 기록(Win+V)과 클라우드 클립보드에도 남지 않습니다.</li>
+        <li><b>복사·붙여넣기</b>: 드래그로 선택하면 바로 복사되고, 오른쪽 클릭으로 붙여넣습니다(설정에서 바꿀 수 있음). ${kbd("Ctrl+C")}는 선택 영역이 있을 때만 복사, 없으면 장비로 전달됩니다. 설정에서 이 동작을 끄면 오른쪽 클릭에 복사·붙여넣기·전체 선택·찾기·화면 지우기 메뉴가 나옵니다. 켜 둔 채로도 ${kbd("Shift")}+오른쪽 클릭으로 같은 메뉴를 열 수 있습니다. 최근에 복사한 내용 30개는 명령 팔레트의 "클립보드 히스토리"에서 다시 골라 복사할 수 있으며, 위쪽 필터에 낱말을 쓰면 맞는 항목만 남고 Enter로 첫 항목을 복사합니다(비밀번호처럼 보이는 내용은 남기지 않습니다). Ctrl+클릭으로 여러 항목을 고르면 고른 순서가 표시되고, "선택한 N개 복사"로 그 순서대로 한 줄에 하나씩 한꺼번에 복사합니다(여러 장비 주소를 모아 붙여넣을 때). 앱이 만들거나 복사해 주는 비밀번호(자격 증명 보관함의 비밀번호 생성, FTP 서버 창의 비밀번호 복사)는 이 목록에도, Windows 클립보드 기록(Win+V)과 클라우드 클립보드에도 남지 않습니다.</li>
         <li><b>출력 속 IP 주소</b>: 터미널 출력(show arp, show ip int brief, ip route, traceroute 등)의 IPv4 주소는 링크처럼 ${kbd("Ctrl")}+클릭(설정에 따라 클릭)하면 메뉴가 열립니다. IPv6 주소(ip -6 addr, show ipv6 interface brief 등의 fe80::1, 2001:db8::5/64)도 같은 메뉴가 열리며(경로 추적·IP 스캔·연속 ping은 IPv4만), 맨 위에 주소 종류(링크 로컬·문서용 등)가 나오고 서브넷 계산은 뒤에 적힌 접두사로 계산합니다. 그 주소로 새 세션 만들기(편집 창이 채워진 채 열리고 저장해야 접속), 네트워크 도구(ping·포트·DNS), 주소 복사를 고릅니다. 서브넷 마스크(255.x.x.x)와 0.으로 시작하는 값(0.0.0.0, ACL 와일드카드 0.0.0.255 등)은 IP로 보지 않습니다. 대신 마스크나 와일드카드를 누르면 같은 범위를 접두사(/24)·서브넷 마스크·와일드카드 마스크로 바꿔 복사할 수 있습니다. show interfaces의 "123456000 bits/sec"나 "BW 1000000 Kbit/sec"처럼 네 자리 이상으로 적힌 속도도 누르면 123.46 Mbit/s, 1 Gbit/s처럼 읽기 쉬운 단위로 보이고, 그 값이나 원래 bit/s 숫자를 복사할 수 있습니다. 같은 인터페이스 블록(머리줄 GigabitEthernet1/0/1 is up …부터) 위쪽에 BW가 적혀 있으면 메뉴 맨 위에 "대역폭 1 Gbit/s의 12.35%"처럼 사용률도 나옵니다. 블록의 머리줄을 찾지 못하면 다른 인터페이스의 값으로 잘못 계산하지 않도록 표시하지 않습니다. 장비의 가동 시간(IOS·NX-OS의 "uptime is 2 weeks, 3 days, …", Linux uptime·top의 "up 12 days, 3:04")도 링크가 되며, 메뉴 맨 위에 부팅 시각이 나옵니다. 지금이 아니라 그 줄을 받은 시각에서 거꾸로 셈하므로 오래된 출력에서도 맞고, 연(year)이 들어 있으면 길이를 장비가 알려 주지 않아 "무렵"으로 표시합니다. 메뉴의 서브넷 계산은 그 주소의 네트워크·브로드캐스트·사용 가능한 범위·호스트 수·마스크를 보여 주며, 주소 바로 뒤에 /24나 마스크(255.255.255.0, 0xffffff00, ACL 와일드카드 0.0.0.255)가 있으면 그 접두사로 계산합니다. MAC 주소(aa:bb:cc:dd:ee:ff, aabb.ccdd.eeff 등)도 같은 방법으로 누르면 Linux·Windows·Cisco·Huawei 표기로 복사하거나, "이 MAC을 모든 형식으로 찾기"로 화면에서 어느 표기든 한 번에 찾습니다. 개별 주소(멀티캐스트·브로드캐스트가 아닌 주소)에는 호스트가 그 MAC으로 만드는 IPv6 링크 로컬 주소(EUI-64, 예: 00:50:56:ab:cd:ef → fe80::250:56ff:feab:cdef)도 복사 항목으로 나옵니다. 주소 자체가 종류를 나타내면 메뉴 맨 위에 적어 줍니다: HSRP·VRRP 가상 MAC(그룹·VRID 번호와 함께), STP·LACP·802.1X·LLDP·CDP·PVST+ 같은 프로토콜 주소, 멀티캐스트·브로드캐스트, 로컬 관리 주소(가상 머신이나 무작위 MAC일 수 있음). 제조사가 할당한 일반 주소에는 표시하지 않습니다. IPv4 주소 메뉴 맨 위에는 서브넷 계산과 같은 기준으로 주소 종류(사설·CGNAT·루프백·링크 로컬·멀티캐스트·예약·공인)가 나옵니다. Cisco 인터페이스 이름(Gi1/0/1, show cdp neighbors의 Gig 1/0/1, 설정의 GigabitEthernet1/0/1, Te·Fa·Po·Lo·Vlan 등)도 같은 방법으로 누르면 긴 이름이나 줄인 이름으로 복사하거나, "이 인터페이스를 모든 형식으로 찾기"로 어떻게 적혀 있든 한 번에 찾고, "이 인터페이스가 나온 줄 모아 보기"로 그 포트의 상태·이웃·설정 줄만 모아 봅니다. Gi1/0/10 같은 다른 포트나 Gi1/0/1.100 같은 하위 인터페이스는 찾지 않습니다. 그 탭의 출력(show mac address-table 등)에 그 포트와 같은 줄에 MAC 주소가 있으면 메뉴 아래쪽 "이 포트의 MAC 주소"에 나오고, 누르면 MAC 메뉴에서 다른 탭(라우터)의 ARP 표로 IP까지 찾아 포트 → MAC → IP를 따라갈 수 있습니다(포트 이름은 스위치마다 다르므로 그 탭의 출력만 봅니다). 그 탭의 출력에 포트의 description이 있으면(설정의 description 줄, show interfaces의 Description:, show interfaces description 표) 가장 최근 것이 메뉴 맨 위에 나와, 어떤 장비로 가는 포트인지 바로 알 수 있습니다. 그 탭에 그 포트의 링크·프로토콜 변화 메시지(%LINK-3-UPDOWN, %LINEPROTO-5-UPDOWN)가 있으면 "마지막 상태 변화 메시지로 이동"에 가장 최근 변화와 그 줄을 받은 시각이 나오고, 누르면 그 메시지로 갑니다. show logging처럼 예전 메시지를 다시 출력한 줄이면 받은 시각은 일어난 시각이 아니므로, 메시지에 적힌 장비 시각을 보세요. 그 탭에 CDP·LLDP 이웃 정보(show cdp neighbors, show lldp neighbors, 각각의 detail)가 있으면 메뉴 위쪽에 그 포트 건너편 장비와 포트가 나오고, 그 장비의 탭이 열려 있으면(세션 이름이나 주소가 CDP 이름과 같거나 그 앞부분일 때) "이웃 장비의 탭으로 이동"으로 바로 갑니다. show vlan brief 출력이 있으면 그 포트가 속한 VLAN("VLAN 20 · VOICE", 포트 목록이 다음 줄로 이어져도)도 나옵니다(트렁크 포트는 목록에 없어 나오지 않습니다). show interfaces status의 Vlan 칸도 읽어, 그 표가 더 최근이면 그 값("VLAN 10", 트렁크면 "트렁크 포트")을 보여 주고 VLAN 이름은 show vlan brief에서 알면 붙입니다. 그 표의 Status 칸(connected, notconnect, err-disabled 등)도 함께 보여 줍니다. 이런 정보가 하나라도 있으면 "포트 정보 복사"로 포트 이름과 설명·VLAN·이웃 장비·마지막 상태 변화를 여러 줄 텍스트로 한 번에 복사해 장애 티켓이나 메신저에 붙여 넣을 수 있습니다. 로그인한 뒤 명령 프롬프트에 있으면 같은 메뉴에 show running-config interface와 show interface 명령도 나오며, 고르면 그 포트의 전체 이름으로 입력 줄에 넣습니다(Enter는 누르지 않으므로 확인하고 직접 실행합니다). 로그인·비밀번호를 묻는 줄이나 --More-- 화면에서는 나오지 않습니다. 그 주소의 장비가 다른 탭에 이미 열려 있으면 메뉴 맨 위의 "이 장비의 탭으로 이동"으로 그 탭으로 넘어가고, 열려 있지 않지만 같은 주소로 저장된 세션이 있으면 "연결"로 그 세션에 접속합니다(한 번 누르면 한 번만 연결합니다). MAC 주소 메뉴에는 열린 터미널 탭들의 출력(show ip arp, arp -a, ip neigh 등)에서 그 MAC과 같은 줄에 있는 IPv4 주소가 어느 탭에서 보였는지와 함께 나오며, 누르면 그 IP의 주소 메뉴가 열립니다. 스위치의 MAC 표에서 라우터의 ARP 표를 따로 찾아보지 않고 IP를 알 수 있습니다(한 줄에 IP가 두 개 이상이면 어느 것인지 알 수 없어 제외합니다). 반대로 IP 주소 메뉴의 맨 아래에는 열린 터미널 탭들의 ARP 출력에서 그 IP와 같은 줄에 있는 MAC 주소가 나오고, 누르면 그 MAC의 메뉴가 열립니다. 거기서 "모든 터미널 탭에서 찾기"를 고르면 어느 스위치의 어느 포트에 그 장비가 있는지 MAC 표에서 바로 찾을 수 있습니다. "이 서브넷 스캔…"은 그 주소의 서브넷(주소 뒤에 적힌 /22~/32, 없으면 /24)을 채운 IP 스캔을 엽니다. 스캔은 실행 버튼을 눌러야 시작하며, /22보다 넓은 서브넷에는 이 항목이 나오지 않습니다. Cisco 로그 메시지 이름(%LINK-3-UPDOWN 등)도 Ctrl+클릭하면 심각도를 보여 주고, "이 메시지가 나온 줄 모아 보기"로 그 메시지가 나온 줄만 모아 볼 수 있습니다(포트가 몇 번 오르내렸는지, 설정이 언제 바뀌었는지). ls -l 출력의 권한 문자열(-rwxr-xr-x 등)도 Ctrl+클릭하면 소유자·그룹·기타 사용자의 권한과 setuid·setgid·sticky 뜻을 보여 주고, chmod에 쓰는 숫자(755, 4755 등)를 복사할 수 있습니다. SSH로 Linux·Unix 서버에 접속했을 때 출력에 나온 절대 경로(cat: /var/log/app.log: …, grep의 /etc/x.conf:12: 등)도 Ctrl+클릭하면 "파일 탭에서 열기"로 파일은 편집기에서, 폴더는 파일 탭에서 엽니다. 옆에 파일 탭이 없으면 SFTP 파일 브라우저를 열고 연결되는 대로 엽니다. grep -n이나 컴파일러처럼 경로 뒤에 줄 번호가 붙어 있으면(/etc/x.conf:12:) 그 줄로 바로 이동합니다. "내 PC로 받기"는 옆 파일 탭의 내 PC 쪽에 열어 둔 폴더로 그 파일(또는 폴더)을 내려받고(같은 이름이 있으면 먼저 묻습니다), "내용 찾기 (grep)…"는 그 경로 아래(파일이면 그 파일)에서 적은 글자를 찾는 grep -rnIF 명령을 이 터미널에 넣고, "명령 줄에 경로 넣기"는 경로를 따옴표로 감싸 입력 중인 명령의 커서 위치에 넣고, 로그 파일(.log·.out·.err, /var/log/messages·syslog·secure 등)은 "tail -f로 따라 보기"로 tail -f 명령을 넣습니다(실행은 Enter, 끝낼 때는 Ctrl+C). 압축 파일(.tar·.tar.gz·.tgz·.tar.bz2·.tar.xz·.zip)은 파일 탭처럼 "압축 파일 내용 보기"와 "같은 폴더에 압축 풀기"도 나옵니다. 경로가 편집기의 검사 버튼이 아는 시스템 설정(sshd_config, sudoers, nginx·Apache·HAProxy·BIND·Samba 설정, systemd 유닛 등)이면 "문법 검사 넣기"로 그 검사 명령을 이 터미널의 입력 줄에 넣습니다(실행은 Enter로 직접; 프롬프트가 #로 끝나는 root 셸에서는 sudo를 붙이지 않습니다). systemd 유닛 파일 경로(/etc/systemd/system/app.service 등, 드롭인 app.service.d/*.conf는 그 유닛)는 "systemctl status로 상태 보기"로 systemctl status --no-pager 명령을 넣어 그 유닛의 상태와 최근 로그를 봅니다(템플릿 유닛 x@.service는 제외, 사용자 유닛은 --user).</li>
         <li><b>명령 줄로 이동</b>: 프롬프트에서 명령을 입력하면 그 줄을 기억해 두어, 출력이 길어도 ${kbd("Ctrl+Shift+↑")} / ${kbd("Ctrl+Shift+↓")}로 이전·다음 명령을 입력한 줄로 바로 스크롤하고 그 줄을 잠깐 강조합니다. 마지막 명령보다 아래로 가면 출력 끝으로 돌아갑니다. vi·less 같은 전체 화면 프로그램 안에서는 기억하지 않고, 입력한 내용은 저장하지 않습니다. 2초 넘게 걸린 명령은 프롬프트가 다시 나오면 그 명령 줄의 오른쪽 끝에 걸린 시간(⏱ 12.4s)을 표시합니다. ${kbd("Ctrl+Shift+O")}는 마지막 명령(또는 이렇게 이동해 간 명령)의 출력만 골라 복사합니다. 드래그로 긴 출력을 선택할 필요가 없고, 아직 실행 중이면 지금까지의 출력을 복사합니다. 오른쪽 클릭 메뉴의 "명령 출력을 파일로 저장…"은 같은 출력을 장비 이름과 명령이 들어간 이름의 텍스트 파일로 저장합니다(show tech-support처럼 긴 출력에 알맞습니다). 오른쪽 클릭 메뉴의 "이전 실행과 비교"는 같은 명령을 같은 프롬프트에서 앞서 실행했을 때의 출력과 지금 출력을 비교 창에서 줄 단위로 비교합니다(변경 전후의 show 결과 확인 등). 터미널에 남아 있는 출력에서만 찾고, 단축키는 설정에서 정할 수 있습니다.</li>
         <li><b>출력 비교</b>: 비교할 출력을 선택하고 ${kbd("Ctrl+Shift+D")}를 누르면 첫 내용으로 담고, 다른 탭(또는 같은 탭의 다른 부분)에서 선택한 뒤 다시 누르면 두 내용을 줄 단위로 비교합니다. 두 스위치의 설정이나 변경 전후의 show 출력을 맞대 볼 때 씁니다. 추가된 줄은 초록, 삭제된 줄은 빨강으로 표시하고 같은 부분은 접으며, 공백 차이를 무시할 수 있습니다. 명령 팔레트(${kbd("Ctrl+K")})의 "출력 비교"로 빈 창을 열어 직접 붙여 넣어도 됩니다. 비교는 이 창 안에서만 하고 장비에는 아무것도 보내지 않습니다. 양쪽 위의 "파일…"로 저장해 둔 설정 백업 같은 텍스트 파일을 불러와 지금 출력과 비교할 수 있고, "좌우 바꾸기"로 두 쪽을 맞바꿉니다. "결과 복사"는 차이를 +/- 표시가 붙은 텍스트로 복사해 변경 기록에 붙여 넣기 좋습니다.</li>
@@ -176,7 +176,7 @@ const KO_SECTIONS: HelpSection[] = [
         <li>다시 보낼 때는 툴바의 <b>스니펫</b> 목록에서 <b>매크로</b>라고 표시된 항목을 고릅니다. 기록한 키가 순서대로 그대로 들어갑니다.</li>
       </ol>
       <ul>
-        <li><b>여러 장비에 한 번에</b>: 상단의 <b>동시 입력</b>을 켠 상태에서 스니펫·매크로를 보내면 같은 종류의 줄(셸, 로그인 질문 등)에 있는 다른 터미널 탭에도 들어갑니다.</li>
+        <li><b>여러 장비에 한 번에</b>: 상단의 <b>동시 입력</b>을 켠 상태에서 스니펫·매크로를 보내면 같은 단계(셸 프롬프트, 로그인 질문 등)에 있는 다른 터미널 탭에도 들어갑니다. 받지 않을 탭은 탭을 오른쪽 클릭해 뺄 수 있습니다.</li>
         <li><b>비밀번호는 기록하지 마세요</b>: 매크로는 친 키를 그대로 저장하므로, 기록 중에 입력한 비밀번호도 저장됩니다.</li>
         <li>매크로 내용은 <b>스니펫 관리…</b>에서 확인할 수 있습니다(⏎ = Enter, ⇥ = Tab, ^C = Ctrl+C). 이름 변경과 삭제는 되지만 키 내용은 바꿀 수 없으니, 고치려면 다시 기록하세요.</li>
         <li>스니펫과 매크로는 이 PC에 저장되며, 모든 세션에서 같이 씁니다.</li>
@@ -301,6 +301,8 @@ const KO_SECTIONS: HelpSection[] = [
       <table class="help-table">
         <tr><td>${kbd("F1")}</td><td>이 도움말 (터미널 안에서는 원격 프로그램으로 감)</td></tr>
         <tr><td>${kbd("Ctrl+Shift+N")}</td><td>새 세션</td></tr>
+        <tr><td>${kbd("Ctrl+K")} · ${kbd("Ctrl+Shift+P")}</td><td>명령 팔레트 (명령·세션·탭·설정 찾기)</td></tr>
+        <tr><td>${kbd("Ctrl+,")}</td><td>설정</td></tr>
         <tr><td>${kbd("Ctrl+Shift+K")}</td><td>빠른 연결 칸으로</td></tr>
         <tr><td>${kbd("Ctrl+Tab")} / ${kbd("Ctrl+Shift+Tab")}</td><td>다음 / 이전 탭</td></tr>
         <tr><td>${kbd("Ctrl+F4")} · ${kbd("Ctrl+Shift+W")}</td><td>탭 닫기</td></tr>
@@ -320,6 +322,24 @@ const KO_SECTIONS: HelpSection[] = [
 ];
 
 /** The guide in other languages: help/<language>.ts, loaded when first opened. */
+/** Words a reader types that the help says otherwise ("글꼴 크기" where it
+ * says "글자 크기"): such a word also finds, and marks, the help's own. */
+const SAME_AS: Record<string, string[]> = {
+  글꼴: ["글자"],
+  폰트: ["글자", "font"],
+  패스워드: ["비밀번호"],
+  포트포워딩: ["포트 포워딩", "터널"],
+  북마크: ["즐겨찾기"],
+  문자셋: ["인코딩"],
+  캐릭터셋: ["인코딩"],
+  charset: ["encoding", "인코딩"],
+  키파일: ["키 파일", "개인 키"],
+  원격데스크톱: ["원격 데스크톱"],
+  핫키: ["단축키"],
+  hotkey: ["shortcut", "단축키"],
+};
+const withSame = (terms: string[]) => terms.flatMap((t) => [t, ...(SAME_AS[t] ?? [])]);
+
 const TRANSLATIONS = import.meta.glob<{ SECTIONS: HelpSection[] }>("./help/*.ts");
 
 /** The guide's sections in the screen language (English when it has none of its own). */
@@ -418,7 +438,8 @@ export async function openHelp(sectionId = "start") {
     width: 940,
     body: `<div class="help">
         <nav class="help-nav">
-          <label class="side-search">${icon("Search", 14)}<input placeholder="도움말 검색" title="Enter: 다음 위치 · Shift+Enter: 이전 위치" spellcheck="false" data-help-search/></label>
+          <label class="side-search">${icon("Search", 14)}<input type="search" placeholder="도움말 검색" title="Enter: 다음 위치 · Shift+Enter: 이전 위치" spellcheck="false" data-help-search/><button type="button" class="search-clear" tabindex="-1" title="검색 지우기 (Esc)">${icon("X", 13)}</button></label>
+          <div class="help-find" hidden><span class="muted small" data-help-count data-i18n-skip></span><button type="button" class="icon-btn" data-help-prev title="이전 위치 (Shift+Enter)">${icon("ArrowUp", 14)}</button><button type="button" class="icon-btn" data-help-next title="다음 위치 (Enter)">${icon("ArrowDown", 14)}</button></div>
           ${SECTIONS.map((s) => `<button type="button" data-help="${s.id}">${icon(s.icon, 15)}<span>${esc(s.title)}</span></button>`).join("")}
         </nav>
         <article class="help-body"></article>
@@ -457,6 +478,7 @@ export async function openHelp(sectionId = "start") {
     buttons.forEach((b) => b.classList.toggle("on", b.dataset.help === s.id));
     body.querySelectorAll<HTMLElement>("[data-goto]").forEach((a) => a.addEventListener("click", () => show(a.dataset.goto!)));
     markTerms(searchTerms(norm(search.value)));
+    updateFind();
   };
   /** The search's words marked where they are in the shown section, the first
    * one scrolled into view: a long section is not read through to find them. */
@@ -465,7 +487,10 @@ export async function openHelp(sectionId = "start") {
     // A key combination is often written key by key (<kbd>Ctrl</kbd>+<kbd>C</kbd>):
     // its keys are marked each too, after the whole (which wins where it is one
     // text); a one-letter key alone would mark every such letter.
-    terms = terms.flatMap((t) => (t.includes("+") ? [t, ...t.split("+").filter((k) => k.length > 1)] : [t]));
+    const words = terms.flatMap((t) => (t.includes("+") ? [t, ...t.split("+").filter((k) => k.length > 1)] : [t]));
+    // Each word the reader typed, with the help's own words for it.
+    const groups = words.map((t) => [t, ...(SAME_AS[t] ?? [])].map((w) => w.toLowerCase()));
+    terms = withSame(words);
     if (!terms.length) return;
     const re = new RegExp(terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "gi");
     // Not in the list of subjects at the top: the places are in the items.
@@ -474,7 +499,9 @@ export async function openHelp(sectionId = "start") {
     });
     const nodes: Text[] = [];
     while (walker.nextNode()) nodes.push(walker.currentNode as Text);
-    let first: HTMLElement | null = null;
+    // Where most of the words are together ("글꼴 크기" in its "글자 크기"
+    // item, not the first "글자" further up) is the place shown first.
+    const blocks = new Map<Element, { first: HTMLElement; found: Set<string> }>();
     for (const node of nodes) {
       const text = node.data;
       const hits = [...text.matchAll(re)];
@@ -487,13 +514,24 @@ export async function openHelp(sectionId = "start") {
         mark.className = "help-hit";
         mark.textContent = hit[0];
         frag.append(mark);
-        first ??= mark;
+        const block = node.parentElement?.closest("li, p, tr, h3, h4") ?? body;
+        const seen = blocks.get(block) ?? blocks.set(block, { first: mark, found: new Set() }).get(block)!;
+        seen.found.add(hit[0].toLowerCase());
         at = hit.index + hit[0].length;
       }
       frag.append(text.slice(at));
       node.replaceWith(frag);
     }
-    if (first) focusMark([first], 0);
+    let best: HTMLElement | null = null;
+    let most = 0;
+    for (const { first, found } of blocks.values()) {
+      const n = groups.filter((g) => g.some((w) => found.has(w))).length;
+      if (n > most) [best, most] = [first, n];
+    }
+    if (best) {
+      const marks = [...body.querySelectorAll<HTMLElement>("mark.help-hit")];
+      focusMark(marks, marks.indexOf(best));
+    }
   };
   /** The place of the words Enter is on (stronger than the rest), in view. */
   let current = -1;
@@ -502,6 +540,17 @@ export async function openHelp(sectionId = "start") {
     marks[i].classList.add("current");
     marks[i].scrollIntoView({ block: "center" });
     current = i;
+    updateFind();
+  };
+  /** Under the box while words are found: which place of the section's is
+   * the one in view, and buttons for the next and the one before (Enter and
+   * Shift+Enter do the same, which their titles say). */
+  const find = m.root.querySelector<HTMLElement>(".help-find")!;
+  const count = find.querySelector<HTMLElement>("[data-help-count]")!;
+  const updateFind = () => {
+    const n = body.querySelectorAll("mark.help-hit").length;
+    find.hidden = !n || !norm(search.value);
+    count.textContent = current >= 0 ? `${current + 1} / ${n}` : String(n);
   };
   buttons.forEach((b) => b.addEventListener("click", () => show(b.dataset.help!)));
   const search = m.root.querySelector<HTMLInputElement>("[data-help-search]")!;
@@ -519,13 +568,25 @@ export async function openHelp(sectionId = "start") {
     }
     return t;
   };
+  // Emptied (the x in the box, or the button where nothing was found; Esc
+  // does the same, in modal()): the sections all back, the box still to type in.
+  const clearSearch = () => {
+    search.value = "";
+    search.dispatchEvent(new Event("input"));
+    search.focus();
+  };
+  m.root.querySelector(".search-clear")!.addEventListener("click", (e) => {
+    e.preventDefault();
+    clearSearch();
+  });
   search.addEventListener("input", () => {
     const q = norm(search.value);
     // Each word anywhere in the section, as the other searches match ("키 ssh").
     const terms = searchTerms(q);
     let first: string | null = null;
     for (const b of buttons) {
-      const hit = matchesTerms(plain(SECTIONS.find((s) => s.id === b.dataset.help)!), terms);
+      const hay = plain(SECTIONS.find((s) => s.id === b.dataset.help)!);
+      const hit = terms.every((t) => matchesTerms(hay, [t]) || !!SAME_AS[t]?.some((w) => hay.includes(w)));
       b.hidden = !hit;
       if (hit && !first) first = b.dataset.help!;
     }
@@ -533,8 +594,10 @@ export async function openHelp(sectionId = "start") {
     // Cleared: the section on screen again, without the marks.
     else if (!q) show(buttons.find((b) => b.classList.contains("on"))?.dataset.help ?? sectionId);
     else if (q && !first) {
-      body.innerHTML = `<p class="muted">"${esc(userText(search.value.trim()))}"와 일치하는 내용이 없습니다.</p>`;
+      body.innerHTML = `<p class="muted">"${esc(userText(search.value.trim()))}"와 일치하는 내용이 없습니다.</p><button type="button" class="btn btn-sm" data-clear-search>${icon("X", 14)}검색 지우기</button>`;
+      body.querySelector("[data-clear-search]")!.addEventListener("click", clearSearch);
       buttons.forEach((b) => b.classList.remove("on"));
+      updateFind();
     }
   });
   // Enter: the next place the words are (Shift+Enter the one before), on into
@@ -543,7 +606,11 @@ export async function openHelp(sectionId = "start") {
     if (e.key !== "Enter" || e.isComposing || !norm(search.value)) return;
     e.preventDefault();
     e.stopPropagation();
-    const back = e.shiftKey;
+    step(e.shiftKey);
+  });
+  find.querySelector("[data-help-prev]")!.addEventListener("click", () => step(true));
+  find.querySelector("[data-help-next]")!.addEventListener("click", () => step(false));
+  function step(back: boolean) {
     const marks = [...body.querySelectorAll<HTMLElement>("mark.help-hit")];
     const next = current + (back ? -1 : 1);
     if (next >= 0 && next < marks.length) return focusMark(marks, next);
@@ -555,6 +622,6 @@ export async function openHelp(sectionId = "start") {
       const all = [...body.querySelectorAll<HTMLElement>("mark.help-hit")];
       if (all.length) focusMark(all, all.length - 1);
     }
-  });
+  }
   show(sectionId);
 }

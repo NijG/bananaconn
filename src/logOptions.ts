@@ -23,7 +23,49 @@ export interface LogConfig {
   auto: boolean;
 }
 
-export const LOG_TOKENS = "%S 세션 이름 · %H 호스트 · %U 사용자 · %P 포트 · %Y 연 · %M 월 · %D 일 · %h 시 · %m 분 · %s 초 · %t 밀리초 · %% 기호 %";
+const LOG_TOKENS = ["%S 세션 이름", "%H 호스트", "%U 사용자", "%P 포트", "%Y 연", "%M 월", "%D 일", "%h 시", "%m 분", "%s 초", "%t 밀리초", "%% 기호 %"];
+
+/** The placeholders of log names and lines, each a button that puts its code
+ * at the cursor of the log field last typed in (beside it: the log settings'
+ * fields, or the file name box of the "start logging" prompt). */
+export function logTokens(): string {
+  installTokenClicks();
+  return `<div class="log-tokens"><span class="muted small">치환 문자 (누르면 커서 위치에 넣습니다):</span>${LOG_TOKENS.map(
+    (t) => `<button type="button" class="log-token" data-token="${t.slice(0, 2)}">${t}</button>`,
+  ).join("")}</div>`;
+}
+// Where the buttons put their code: the fields beside them.
+const TOKEN_SCOPE = ".log-fields, form";
+let lastLogField: HTMLInputElement | null = null;
+let tokenClicks = false;
+function installTokenClicks() {
+  if (tokenClicks) return;
+  tokenClicks = true;
+  document.addEventListener("focusin", (e) => {
+    const t = e.target;
+    if (t instanceof HTMLInputElement && t.type === "text" && t.closest(TOKEN_SCOPE)?.querySelector(".log-tokens")) lastLogField = t;
+  });
+  // Pressing a button keeps the field focused, its cursor where it was.
+  document.addEventListener("mousedown", (e) => {
+    if ((e.target as HTMLElement).closest?.(".log-token")) e.preventDefault();
+  });
+  document.addEventListener("click", (e) => {
+    const b = (e.target as HTMLElement).closest?.<HTMLElement>(".log-token");
+    const scope = b?.closest(TOKEN_SCOPE);
+    if (!b || !scope) return;
+    const input = lastLogField && scope.contains(lastLogField) ? lastLogField : scope.querySelector<HTMLInputElement>('input:not([type]), input[type="text"]');
+    if (!input) return;
+    const v = input.value;
+    let at = input.selectionStart ?? v.length;
+    let end = input.selectionEnd ?? at;
+    // All of it selected is how a dialog opens the box, not a choice to replace
+    // the name: the code goes in at its end, before a ".log".
+    if (v && at === 0 && end === v.length) at = end = /\.[A-Za-z0-9]{1,5}$/.exec(v)?.index ?? v.length;
+    input.setRangeText(b.dataset.token!, at, end, "end");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.focus();
+  });
+}
 
 /** The log settings that apply to a session. */
 /** A log file name Windows would run (the backend refuses those, see
@@ -131,7 +173,7 @@ export function logFields(c: Omit<LogConfig, "auto"> & { auto?: boolean }, name:
       </div>
       <label class="check"><input type="checkbox" name="${name("midnight")}" ${c.midnight ? "checked" : ""}/> 자정이 지나면 새 파일로 이어서 기록 (파일 이름에 %D가 있어야 합니다)</label>
       ${autoLabel ? `<label class="check"><input type="checkbox" name="${name("auto")}" ${c.auto ? "checked" : ""}/> ${autoLabel}</label>` : ""}
-      <p class="muted small log-tokens">치환 문자: ${LOG_TOKENS}</p>
+      ${logTokens()}
     </div>`;
 }
 

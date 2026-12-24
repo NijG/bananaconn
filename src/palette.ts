@@ -21,9 +21,18 @@ interface Item {
   run: () => void;
   /** A session's or tab's address: found by a subnet typed too ("10.0.0.0/24"). */
   host?: string;
+  /** A saved session: its protocol written out on the colour badge of the session list. */
+  badge?: { text: string; color: string };
   /** Listed only for a search, not before anything is typed. */
   searchedOnly?: boolean;
+  /** The heading it is listed under ("세션", "명령"…), translated. */
+  group: string;
 }
+
+/** Sessions listed before anything is typed: the most recent ones, so the
+ * commands after them are in sight with hundreds saved (the rest are found by
+ * typing). */
+const RECENT = 10;
 
 /** Open the palette. Only one at a time. */
 export function openCommandPalette(opts: {
@@ -38,6 +47,9 @@ export function openCommandPalette(opts: {
   /** An address typed into the palette: a new session for it (the editor
    * opens filled in; nothing connects before it is saved), its network tools. */
   newSession?: (defaults: Partial<Session>) => void;
+  /** The same address connected to at once, as the quick connect bar does
+   * (nothing saved; the bar remembers it as typed). */
+  connectNow?: (defaults: Partial<Session>) => void;
   netTools?: (host: string) => void;
   /** A subnet typed into the palette ("10.0.0.0/24"): the network tools'
    * IP scan or subnet calculator with it filled in (a scan runs with its own button). */
@@ -45,6 +57,9 @@ export function openCommandPalette(opts: {
   /** The tab in front takes snippets (a terminal): searched snippets and
    * macros are sent to it, `tab` named on each. */
   snippets?: { tab: string; send: (s: Snippet) => void };
+  /** The words typed, looked for among the settings (the palette lists no
+   * setting by its name: "글꼴", "자동 잠금"…). */
+  searchSettings?: (query: string) => void;
 }): void {
   if (document.querySelector(".cmdk-backdrop")) return;
 
@@ -64,6 +79,7 @@ export function openCommandPalette(opts: {
       hay: `${t.title} ${t.endpoint} ${sessionSearchText(t.session)} 열린 탭 ${tr("열린 탭")}`.toLowerCase(),
       run: () => opts.showTab?.(t.id),
       host: t.session.host,
+      group: tr("지금 열린 탭"),
     });
   }
   for (const s of opts.closed ?? []) {
@@ -77,8 +93,10 @@ export function openCommandPalette(opts: {
       hay: `${sessionSearchText(s)} 닫은 탭 ${tr("닫은 탭")}`.toLowerCase(),
       run: () => opts.reopen?.(s),
       host: s.host,
+      group: tr("최근에 닫은 탭"),
     });
   }
+  const sessionsWord = tr("세션");
   // Devices needing attention (deviceAlerts.ts) first, then pinned sessions (the
   // home screen's), then by last use.
   // The newest mark first (an unmarked session's time is 0).
@@ -92,18 +110,22 @@ export function openCommandPalette(opts: {
       label: s.name || s.host,
       sub: alert ? `${tr(alert)} · ${info.label} · ${ep}` : `${info.label} · ${ep}`,
       icon: alert ? "TriangleAlert" : info.icon,
+      badge: alert ? undefined : { text: info.badge, color: info.color },
       keys: [],
       hay: sessionSearchText(s),
       run: () => opts.openSession(s),
       host: s.host,
+      group: sessionsWord,
     });
   }
+  const commandsWord = tr("앱 명령");
   for (const a of ACTIONS) {
     if (a.scope !== "global" || a.id === "app.commandPalette" || /^tab\.go\d/.test(a.id)) continue;
     // Command labels are app strings — translate them (the list is i18n-skipped).
     const label = tr(a.label);
-    const sub = a.note ? tr(a.note) : tr("명령");
-    items.push({ label, sub, icon: "Zap", keys: bindings(a.id), hay: `${label} ${a.label} ${a.note ?? ""}`.toLowerCase(), run: () => opts.runAction(a.id) });
+    // Listed under "앱 명령": a line under it only when it says more.
+    const sub = a.note ? tr(a.note) : "";
+    items.push({ label, sub, icon: "Zap", keys: bindings(a.id), hay: `${label} ${a.label} ${a.note ?? ""} 명령 ${tr("명령")} ${commandsWord}`.toLowerCase(), run: () => opts.runAction(a.id), group: commandsWord });
   }
   // Snippets and macros for the terminal in front, found by name or group
   // ("스니펫", "snippet" lists them all); only when searched for. Their
@@ -122,6 +144,7 @@ export function openCommandPalette(opts: {
         hay: `${name} ${s.name} ${s.group ?? ""} ${s.group ? tr(s.group) : ""} 스니펫 매크로 snippet macro ${kind}`.toLowerCase(),
         run: () => send(s),
         searchedOnly: true,
+        group: tr(s.macro ? "매크로" : "스니펫"),
       });
     }
   }
@@ -133,12 +156,13 @@ export function openCommandPalette(opts: {
     const current = state.settings.terminalTheme === key;
     items.push({
       label: `${themeWord}: ${tr(t.label)}`,
-      sub: current ? tr("지금 쓰는 테마") : tr("명령"),
+      sub: current ? tr("지금 쓰는 테마") : "",
       icon: current ? "Check" : "Palette",
       keys: [],
       hay: `${themeWord} 터미널 테마 terminal theme ${t.label} ${tr(t.label)} ${key}`.toLowerCase(),
       run: () => updateSettings({ terminalTheme: key }),
       searchedOnly: true,
+      group: themeWord,
     });
   }
 
@@ -147,6 +171,7 @@ export function openCommandPalette(opts: {
   root.innerHTML = `<div class="cmdk" role="dialog" aria-modal="true">
       <div class="cmdk-input">${icon("Search", 16)}<input type="text" placeholder="${esc(tr("명령 또는 세션 검색…"))}" spellcheck="false" autocomplete="off" /></div>
       <div class="cmdk-list" data-i18n-skip></div>
+      <div class="cmdk-foot"><span><kbd>↑</kbd><kbd>↓</kbd> 고르기</span><span><kbd>Enter</kbd> 실행</span><span><kbd>Esc</kbd> 닫기</span></div>
     </div>`;
   document.body.appendChild(root);
   const input = root.querySelector<HTMLInputElement>("input")!;
@@ -164,10 +189,14 @@ export function openCommandPalette(opts: {
     // network tools for any host (a web server answering ping or not).
     const defaults = sessionDefaultsFor(q);
     const host = target.host;
-    const shown = defaults && endpoint({ protocol: defaults.protocol ?? "ssh", host, port: defaults.port ?? null, username: defaults.username ?? "" });
+    // With its protocol: ":23" or "telnet://" makes it Telnet, not SSH.
+    const group = tr("입력한 주소로");
+    const shown = defaults && `${PROTOCOLS[defaults.protocol ?? "ssh"].label} · ${endpoint({ protocol: defaults.protocol ?? "ssh", host, port: defaults.port ?? null, username: defaults.username ?? "" })}`;
     return [
-      ...(opts.newSession && defaults && shown ? [{ label: tr("이 주소로 새 세션 만들기…"), sub: shown, icon: "Plus", keys: [], hay: "", run: () => opts.newSession!(defaults) }] : []),
-      ...(opts.netTools ? [{ label: tr("네트워크 도구"), sub: host, icon: "Activity", keys: [], hay: "", run: () => opts.netTools!(host) }] : []),
+      ...(opts.newSession && defaults && shown ? [{ label: tr("이 주소로 새 세션 만들기…"), sub: shown, icon: "Plus", keys: [], hay: "", run: () => opts.newSession!(defaults), group }] : []),
+      // After it: Enter still opens the editor (nothing connects unasked).
+      ...(opts.connectNow && defaults && shown ? [{ label: tr("바로 연결 (저장하지 않음)"), sub: shown, icon: "Zap", keys: [], hay: "", run: () => opts.connectNow!(defaults), group }] : []),
+      ...(opts.netTools ? [{ label: tr("네트워크 도구"), sub: host, icon: "Activity", keys: [], hay: "", run: () => opts.netTools!(host), group }] : []),
     ];
   };
 
@@ -178,30 +207,57 @@ export function openCommandPalette(opts: {
     if (!s || s.prefix === null || !opts.subnetTools) return [];
     const { ip, prefix } = s;
     const sub = `${ip}/${prefix}`;
+    const group = tr("입력한 서브넷으로");
     return [
-      ...(prefix >= 22 ? [{ label: tr("이 서브넷 스캔…"), sub, icon: "Radar", keys: [], hay: "", run: () => opts.subnetTools!(ip, prefix, "sweep") }] : []),
-      { label: tr("서브넷 계산"), sub, icon: "Network", keys: [], hay: "", run: () => opts.subnetTools!(ip, prefix, "subnet") },
+      ...(prefix >= 22 ? [{ label: tr("이 서브넷 스캔…"), sub, icon: "Radar", keys: [], hay: "", run: () => opts.subnetTools!(ip, prefix, "sweep"), group }] : []),
+      { label: tr("서브넷 계산"), sub, icon: "Network", keys: [], hay: "", run: () => opts.subnetTools!(ip, prefix, "subnet"), group },
     ];
   };
 
+  /** How many sessions and commands the query matched (not counting what
+   * is offered for it: an address's new session, the settings search). */
+  let hits = 0;
   const matches = (q: string): Item[] => {
-    if (!q) return items.filter((it) => !it.searchedOnly).slice(0, 50);
+    hits = 0;
+    if (!q) {
+      let n = 0;
+      return items.filter((it) => !it.searchedOnly && (it.group !== sessionsWord || n++ < RECENT));
+    }
     const terms = searchTerms(q);
     // A subnet ("10.0.0.0/24") also finds what is in it, as the session list's search does.
     const inSubnet = subnetMatcher(q);
-    return [...items.filter((it) => matchesTerms(it.hay, terms) || (inSubnet !== null && it.host !== undefined && inSubnet(it.host))).slice(0, 50), ...forAddress(q), ...forSubnet(q)];
+    const typed = [...forAddress(q), ...forSubnet(q)];
+    const found = items.filter((it) => matchesTerms(it.hay, terms) || (inSubnet !== null && it.host !== undefined && inSubnet(it.host))).slice(0, 50);
+    hits = found.length;
+    return [
+      ...found,
+      ...typed,
+      // Last, for words (not an address): the same words among the settings.
+      ...(!typed.length && opts.searchSettings ? [{ label: tr("설정에서 찾기"), sub: q, icon: "Settings", keys: [], hay: "", run: () => opts.searchSettings!(q), group: tr("설정") }] : []),
+    ];
   };
 
+  // Over the sessions before anything is typed, when not all are listed.
+  const moreSessions = state.sessions.length > RECENT ? tr(`최근 ${RECENT}개 · 전체 ${state.sessions.length}개는 이름이나 주소를 입력해 찾기`) : "";
+
   const render = () => {
-    shown = matches(input.value.trim());
-    const terms = searchTerms(input.value.trim());
+    const q = input.value.trim();
+    shown = matches(q);
+    const terms = searchTerms(q);
     if (sel >= shown.length) sel = Math.max(0, shown.length - 1);
+    // A heading where the kind changes: sessions, commands… told apart at a glance.
+    const head = (it: Item, i: number) =>
+      i > 0 && shown[i - 1].group === it.group
+        ? ""
+        : `<div class="cmdk-group">${esc(it.group)}${!q && it.group === sessionsWord && moreSessions ? `<small>${esc(moreSessions)}</small>` : ""}</div>`;
+    // Only offers for what was typed: said first that nothing saved matched.
+    const none = q && !hits && shown.length ? `<div class="cmdk-empty cmdk-none">${esc(tr("일치하는 세션이나 명령이 없습니다"))}</div>` : "";
     list.innerHTML = shown.length
-      ? shown
+      ? none + shown
           .map(
             (it, i) =>
-              `<div class="cmdk-item${i === sel ? " sel" : ""}" data-i="${i}">${icon(it.icon, 15)}
-                <span class="cmdk-text"><b>${markTerms(it.label, terms)}</b><small>${markTerms(it.sub, terms)}</small></span>
+              `${head(it, i)}<div class="cmdk-item${i === sel ? " sel" : ""}" data-i="${i}">${it.badge ? `<span class="proto-tag" style="--proto:${it.badge.color}">${it.badge.text}</span>` : icon(it.icon, 15)}
+                <span class="cmdk-text"><b>${markTerms(it.label, terms)}</b>${it.sub ? `<small>${markTerms(it.sub, terms)}</small>` : ""}</span>
                 ${it.keys.length ? `<span class="cmdk-keys">${it.keys[0].split("+").map((k) => `<kbd>${esc(k)}</kbd>`).join("+")}</span>` : ""}</div>`,
           )
           .join("")
@@ -217,6 +273,9 @@ export function openCommandPalette(opts: {
     const rows = list.querySelectorAll<HTMLElement>(".cmdk-item");
     rows.forEach((el, j) => el.classList.toggle("sel", j === sel));
     rows[sel]?.scrollIntoView({ block: "nearest" });
+    // The first of its kind: its heading in sight too (going up to it).
+    const before = rows[sel]?.previousElementSibling;
+    if (before?.classList.contains("cmdk-group")) before.scrollIntoView({ block: "nearest" });
   };
 
   const close = () => {

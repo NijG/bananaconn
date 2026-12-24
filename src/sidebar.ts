@@ -5,8 +5,8 @@ import { icon } from "./icons";
 import { actionFor, keyHint, withKey } from "./keymap";
 
 /** Row heights (.folder-row, .session-row) and when to draw only the rows in view. */
-const FOLDER_H = 30;
-const SESSION_H = 42;
+const FOLDER_H = 28;
+const SESSION_H = 28;
 const TREE_WINDOW_MIN = 400;
 const TREE_MARGIN = 40;
 
@@ -51,6 +51,14 @@ import { endedWord, openConnectHistory } from "./connectHistoryView";
 import { userText } from "./i18n";
 import { subnetMatcher } from "./ipLinks";
 import { clockAt, STATE_RANK, STATE_TEXT, type ViewState } from "./workspace";
+
+/** The sort button's tooltip: the order the tree is in. */
+const SORT_TITLE: Record<SessionSort, string> = {
+  name: "정렬: 이름순",
+  address: "정렬: 주소순",
+  recent: "정렬: 최근 연결순",
+  manual: "정렬: 사용자 지정",
+};
 
 export interface SidebarActions {
   connect(s: Session): void;
@@ -108,6 +116,15 @@ interface DropAt {
 export class Sidebar {
   private tree: HTMLElement;
   private redrawQueued = false;
+  /** The hover card of the session row under the mouse (shown at once: the
+   * native title waits about a second). */
+  private tip: { el: HTMLElement; id: string; row: HTMLElement | null } | null = null;
+  /** The row just opened (double-click, its play button): no card over the
+   * tab it opened until the mouse moves to another row. Its session id: the
+   * row itself is redrawn as the connection's state changes. */
+  private tipMuted: string | null = null;
+  /** Empties the search box and shows every session again (set up with the box). */
+  private clearSearch = () => {};
   private query = "";
   /** `query` split once per search, not once per session it is matched against. */
   private terms: string[] = [];
@@ -145,7 +162,7 @@ export class Sidebar {
           <button class="icon-btn" data-a="new" title="${esc(withKey("새 세션", "app.newSession"))}">${icon("Plus", 16)}</button>
         </div>
       </div>
-      <label class="side-search">${icon("Search", 14)}<input placeholder="이름·호스트 검색" spellcheck="false" /></label>
+      <label class="side-search">${icon("Search", 14)}<input placeholder="이름·호스트 검색" title="이름·호스트·사용자·메모 일부나 10.0.0.0/24 같은 서브넷으로 찾습니다. Enter: 결과가 하나면 연결, 여러 개면 첫 결과로 이동 · Esc: 지우기" spellcheck="false" /><button type="button" class="search-clear" tabindex="-1" title="검색 지우기 (Esc)">${icon("X", 13)}</button></label>
       <div class="tree" tabindex="0"></div>`;
     this.tree = root.querySelector(".tree")!;
     root.querySelector('[data-a="new"]')!.addEventListener("click", () => actions.edit(null));
@@ -159,12 +176,17 @@ export class Sidebar {
       const mod = await import("./importExport").catch((err) => void toast(errorText(err), "error"));
       if (!mod) return;
       const { exportBackup, exportCsv, exportSshConfig, importFromBackup, importMenuItems } = mod;
+      // Grouped under headings: where sessions come from, this app's own
+      // backup (both ways), and files for other programs.
       contextMenu(r.left, r.bottom + 4, [
+        { label: "다른 프로그램에서 가져오기", heading: true },
         ...importMenuItems(),
         "-",
-        { label: "세션 백업 가져오기(JSON)…", icon: "Upload", action: () => importFromBackup() },
-        "-",
+        { label: "백업", heading: true },
+        { label: "세션 백업 가져오기(JSON)…", icon: "Download", action: () => importFromBackup() },
         { label: "세션 백업 내보내기(JSON)…", icon: "Save", action: () => exportBackup() },
+        "-",
+        { label: "내보내기", heading: true },
         { label: "세션 목록 내보내기(CSV)…", icon: "Save", action: () => exportCsv() },
         { label: "SSH 세션을 OpenSSH 설정으로 내보내기…", icon: "Save", hint: "~/.ssh/config", userHint: true, action: () => exportSshConfig() },
       ]);
@@ -181,6 +203,15 @@ export class Sidebar {
       this.inSubnet = subnetMatcher(query);
       this.render();
     };
+    this.clearSearch = () => {
+      searchBox.value = "";
+      applySearch();
+      searchBox.focus();
+    };
+    root.querySelector(".search-clear")!.addEventListener("click", (e) => {
+      e.preventDefault();
+      this.clearSearch();
+    });
     searchBox.addEventListener("input", () => {
       clearTimeout(searchTimer);
       searchTimer = window.setTimeout(applySearch, 80);
@@ -276,12 +307,19 @@ export class Sidebar {
     subscribe("settings", () => {
       // The new-session key may have been changed in the shortcut settings.
       this.root.querySelector<HTMLElement>('[data-a="new"]')!.title = withKey("새 세션", "app.newSession");
+      this.sortTitle();
       const key = `${state.settings.sessionSort}\0${state.settings.folderOrder.join("\0")}`;
       if (key === this.sortKey) return;
       this.sortKey = key;
       this.render();
     });
+    this.sortTitle();
     this.render();
+  }
+
+  /** The sort button says the order in use (its icon alone does not). */
+  private sortTitle() {
+    this.root.querySelector<HTMLElement>('[data-a="sort"]')!.title = SORT_TITLE[state.settings.sessionSort];
   }
 
   /** The search text read as an address ("10.0.0.5", "root@host:2222"), when
@@ -416,9 +454,9 @@ export class Sidebar {
       for (const s of sessions) {
         const p = PROTOCOLS[s.protocol];
         this.rowIndex.set(s.id, html.length);
-        html.push(`<div class="session-row${this.picked.has(s.id) ? " selected" : ""}" data-session="${s.id}" draggable="true"
-            style="--depth:${depth};--proto:${p.color}" title="${esc(rowTitle(s))}">
-            <span class="proto-ico">${icon(p.icon, 15)}</span>
+        html.push(`<div class="session-row${this.picked.has(s.id) ? " selected" : ""}" data-session="${s.id}" data-own-tip draggable="true"
+            style="--depth:${depth};--proto:${p.color}">
+            <span class="proto-tag" data-i18n-skip>${p.badge}</span>
             <span class="srow-text"><span class="sname" data-i18n-skip>${markTerms(s.name, this.terms)}</span><span class="shost" data-i18n-skip>${markTerms(endpoint(s), this.terms)}</span></span>
             ${this.openTabs.has(s.id) ? `<span class="row-open ${this.openTabs.get(s.id)}" title="${esc(`탭이 열려 있음 · ${STATE_TEXT[this.openTabs.get(s.id)!]}`)}"></span>` : ""}
             ${s.pinned ? `<span class="row-pin" title="홈 화면에 고정됨">${icon("Pin", 12)}</span>` : ""}
@@ -430,6 +468,15 @@ export class Sidebar {
     };
     walk(root, 0);
     this.order = order;
+    // The card shown says what the session says now (a tab opened, a rename),
+    // or goes when its row is gone.
+    if (this.tip) {
+      const s = this.rowIndex.has(this.tip.id) ? this.session(this.tip.id) : undefined;
+      if (s) {
+        this.tip.el.innerHTML = this.tipHtml(s);
+        this.tip.row = null; // the rows were redrawn: the next mouseover places it again
+      } else this.hideTip();
+    }
     // A selection hidden by a search or a collapsed folder is dropped: keys
     // and bulk actions act only on rows the user can see highlighted.
     const shown = new Set(order);
@@ -448,7 +495,7 @@ export class Sidebar {
           : this.query
           ? `<div class="tree-empty">${icon("Search", 22)}<p>"${esc(userText(this.searchText() || this.query))}"와 일치하는 세션이 없습니다</p>${
               this.searchDefaults() ? `<button class="btn btn-sm" data-new-from-search>${icon("Plus", 14)}이 주소로 새 세션 만들기…</button>` : ""
-            }</div>`
+            }<button class="btn btn-sm" data-clear-search>${icon("X", 14)}검색 지우기</button></div>`
           : `<div class="tree-empty">${icon("Server", 26)}<p>저장된 세션이 없습니다</p>
                <button class="btn btn-primary btn-sm" data-first>${icon("Plus", 14)}첫 세션 만들기</button>
                <button class="btn btn-sm" data-import>${icon("Download", 14)}다른 프로그램에서 가져오기</button></div>`,
@@ -475,6 +522,7 @@ export class Sidebar {
     this.tree.innerHTML = markup;
     this.tree.querySelector("[data-first]")?.addEventListener("click", () => this.actions.edit(null));
     this.tree.querySelector("[data-new-from-search]")?.addEventListener("click", () => this.newFromSearch());
+    this.tree.querySelector("[data-clear-search]")?.addEventListener("click", () => this.clearSearch());
     this.tree.querySelector("[data-reset-sessions]")?.addEventListener("click", () => void this.resetSessionList());
     this.tree.querySelector("[data-import]")?.addEventListener("click", async (e) => {
       const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
@@ -640,11 +688,15 @@ export class Sidebar {
       });
       row.addEventListener("contextmenu", (e) => {
         e.preventDefault();
-        const n = this.picked.size;
+        // The selected ones not in this folder already (one clicked there
+        // a moment ago would be offered a move to where it is).
+        const folderOf = this.picked.size ? new Map(state.sessions.map((s) => [s.id, s.folder])) : null;
+        const movable = [...this.picked].filter((id) => folderOf?.has(id) && folderOf.get(id) !== path);
+        const n = movable.length;
         const inside = this.folderSessions(path);
         const watchable = watchTargets(inside).length;
         contextMenu(e.clientX, e.clientY, [
-          ...(n ? [{ label: `선택한 세션 ${n}개를 여기로 이동`, icon: "FolderSync", action: () => this.moveTo([...this.picked], path) }, "-" as const] : []),
+          ...(n ? [{ label: `선택한 세션 ${n}개를 여기로 이동`, icon: "FolderSync", action: () => this.moveTo(movable, path) }, "-" as const] : []),
           { label: "이 폴더에 새 세션", icon: "Plus", action: () => this.actions.edit(null, { folder: path }) },
           { label: `이 폴더의 세션 ${inside.length}개 모두 연결`, icon: "Play", disabled: !inside.length, action: () => void this.connectAll(inside) },
           {
@@ -680,14 +732,38 @@ export class Sidebar {
     this.tree.addEventListener("click", (e) => {
       const s = rowSession(e);
       if (!s) return;
-      if ((e.target as HTMLElement).closest("[data-go]")) return this.actions.connect(s);
+      if ((e.target as HTMLElement).closest("[data-go]")) {
+        this.muteTip(e);
+        return this.actions.connect(s);
+      }
       this.clickSelect(s.id, e);
     });
     this.tree.addEventListener("dblclick", (e) => {
       const s = rowSession(e);
-      if (s && !(e.target as HTMLElement).closest("[data-go]")) this.actions.connect(s);
+      if (s && !(e.target as HTMLElement).closest("[data-go]")) {
+        this.muteTip(e);
+        this.actions.connect(s);
+      }
     });
+    // The hover card follows the mouse from row to row; a folder row, the
+    // empty space, a scroll, a drag, a key or a menu puts it away.
+    this.tree.addEventListener("mouseover", (e) => {
+      const row = (e.target as HTMLElement).closest<HTMLElement>(".session-row");
+      if (row?.dataset.session !== this.tipMuted) this.tipMuted = null;
+      if (row && !this.tipMuted && !this.dragIds && !this.dragFolder) this.showTip(row);
+      else this.hideTip();
+    });
+    this.tree.addEventListener("mouseleave", () => {
+      this.tipMuted = null;
+      this.hideTip();
+    });
+    // The card is for the mouse: keys (moving the selection, Shift+F10 or the
+    // menu key for the menu) put it away, or it would cover what they open.
+    this.tree.addEventListener("keydown", () => this.hideTip(), true);
+    this.tree.addEventListener("scroll", () => this.hideTip(), { passive: true });
+    window.addEventListener("blur", () => this.hideTip());
     this.tree.addEventListener("contextmenu", (e) => {
+      this.hideTip();
       const s = rowSession(e);
       if (!s) return;
       e.preventDefault();
@@ -696,6 +772,7 @@ export class Sidebar {
       this.sessionMenu(s, e.clientX, e.clientY);
     });
     this.tree.addEventListener("dragstart", (e) => {
+      this.hideTip();
       // A drag whose end was never reported (its row was redrawn) is over.
       this.endDrag();
       const folderRow = (e.target as HTMLElement).closest<HTMLElement>(".folder-row");
@@ -750,6 +827,8 @@ export class Sidebar {
       { label: "복사", icon: "Copy", hint: keyHint("tree.copy"), action: () => this.copySession(s) },
       { label: "붙여넣기", icon: "ClipboardPaste", hint: keyHint("tree.paste"), disabled: !this.clip, action: () => this.pasteSession(s.folder) },
       { label: "복제", icon: "CopyPlus", action: () => this.pasteSession(s.folder, s) },
+      // As for several (bulkMove), without dragging it there or opening the editor.
+      { label: "폴더로 이동…", icon: "FolderSync", action: () => this.bulkMove([s]) },
       "-",
       { label: "삭제", icon: "Trash2", hint: keyHint("tree.delete"), danger: true, action: () => this.deleteSession(s) },
     ]);
@@ -834,6 +913,71 @@ export class Sidebar {
     ]);
   }
 
+  private showTip(row: HTMLElement) {
+    // Moving over the row's own parts: already placed.
+    if (this.tip?.row === row) return;
+    const id = row.dataset.session!;
+    const s = this.session(id);
+    if (!s) return this.hideTip();
+    if (!this.tip) {
+      const el = document.createElement("div");
+      el.className = "session-tip";
+      el.setAttribute("role", "tooltip");
+      document.body.append(el);
+      this.tip = { el, id: "", row: null };
+    }
+    const tip = this.tip;
+    tip.row = row;
+    if (tip.id !== id) {
+      tip.id = id;
+      tip.el.innerHTML = this.tipHtml(s);
+    }
+    // Beside the row, just right of the sidebar; kept inside the window.
+    const r = row.getBoundingClientRect();
+    const side = this.tree.getBoundingClientRect();
+    const h = tip.el.offsetHeight;
+    tip.el.style.left = `${Math.round(side.right + 6)}px`;
+    tip.el.style.top = `${Math.round(Math.max(8, Math.min(r.top - 4, window.innerHeight - h - 8)))}px`;
+  }
+
+  private muteTip(e: Event) {
+    this.tipMuted = (e.target as HTMLElement).closest<HTMLElement>(".session-row")?.dataset.session ?? null;
+    this.hideTip();
+  }
+
+  private hideTip() {
+    this.tip?.el.remove();
+    this.tip = null;
+  }
+
+  /** What the hover card says: where the session goes and how it last went. */
+  private tipHtml(s: Session): string {
+    const p = PROTOCOLS[s.protocol];
+    const line = (label: string, value: string, cls = "") => `<dt>${label}</dt><dd class="${cls}" data-i18n-skip>${value}</dd>`;
+    const rows: string[] = [line("주소", esc(endpoint(s)), "mono")];
+    const open = this.openTabs.get(s.id);
+    if (open) rows.push(`<dt>상태</dt><dd><span class="row-open ${open}"></span>${STATE_TEXT[open]}</dd>`);
+    const jump = typeof s.options.jumpHost === "string" ? s.options.jumpHost.trim() : "";
+    if (jump) rows.push(line("점프 호스트", esc(jump), "mono"));
+    // What the app recognised there (the search finds it too): the device's own words, kept as written.
+    const words = [s.options.osLabel, s.options.osName].filter((v): v is string => typeof v === "string" && !!v.trim()).map((v) => v.trim());
+    if (words.length) rows.push(line("장비", esc(words.join(" · "))));
+    // An absolute time, with how that connection ended (the history's words)
+    // when the history has a record about as recent as the last use.
+    const last = lastConnect(s.id);
+    const record = last && (!s.lastUsed || last.at >= s.lastUsed - 60_000) ? last : undefined;
+    const at = record?.at ?? s.lastUsed;
+    if (at) {
+      const how = record ? endedWord(record) : null;
+      rows.push(`<dt>마지막 연결</dt><dd><span data-i18n-skip>${esc(clockAt(at))}</span>${how ? ` · <span>${esc(how)}</span>` : ""}</dd>`);
+    }
+    const notes = s.notes.trim();
+    if (notes) rows.push(line("메모", esc(notes.split("\n").slice(0, 4).join("\n")), "notes"));
+    const alert = deviceAlert(s.host);
+    return `<div class="tip-head" style="--proto:${p.color}"><span class="tip-proto">${p.label}</span><b data-i18n-skip>${esc(s.name)}</b></div>
+      <dl>${rows.join("")}</dl>${alert ? `<div class="tip-alert">${icon("TriangleAlert", 12)}<span>${esc(alert)}</span></div>` : ""}`;
+  }
+
   private endDrag() {
     if (!this.dragIds && !this.dragFolder) return;
     this.dragIds = null;
@@ -844,7 +988,7 @@ export class Sidebar {
 
   private sortMenu(x: number, y: number) {
     const mode = state.settings.sessionSort;
-    const item = (m: SessionSort, label: string, action: () => unknown) => ({ label, icon: mode === m ? "Check" : "Circle", action });
+    const item = (m: SessionSort, label: string, action: () => unknown) => ({ label, checked: mode === m, action });
     contextMenu(x, y, [
       item("name", "이름순 (AP2가 AP10보다 먼저)", () => updateSettings({ sessionSort: "name" })),
       item("address", "주소순 (IP를 숫자로)", () => updateSettings({ sessionSort: "address" })),
@@ -961,7 +1105,7 @@ export class Sidebar {
   private bulkMove(list: Session[]) {
     const folders = allFolders();
     const m = modal({
-      title: `세션 ${list.length}개를 폴더로 이동`,
+      title: list.length === 1 ? `${userText(list[0].name)}을(를) 폴더로 이동` : `세션 ${list.length}개를 폴더로 이동`,
       icon: "FolderSync",
       body: `<form class="form" data-form>
           <label class="field"><span>대상 폴더 (비우면 최상위, 없는 폴더는 새로 만듭니다)</span>
@@ -971,8 +1115,12 @@ export class Sidebar {
       footer: `<button class="btn" data-close>취소</button><button class="btn btn-primary" data-ok>이동</button>`,
     });
     const form = m.root.querySelector<HTMLFormElement>("[data-form]")!;
+    // The current folder selected: typing replaces it, the arrow keeps it.
+    const input = form.querySelector<HTMLInputElement>("[name=folder]")!;
+    input.focus();
+    input.select();
     const submit = async () => {
-      const folder = form.querySelector<HTMLInputElement>("[name=folder]")!.value.split("/").map((p) => p.trim()).filter(Boolean).join("/");
+      const folder = input.value.split("/").map((p) => p.trim()).filter(Boolean).join("/");
       m.close();
       await this.moveTo(list.map((s) => s.id), folder);
       toast(`세션 ${list.length}개를 ${folder ? userText(`"${folder}"`) : "최상위"}(으)로 옮겼습니다`, "success");
@@ -1180,6 +1328,7 @@ export class Sidebar {
       label: "폴더 이름",
       icon: "FolderPlus",
       confirm: "만들기",
+      validate: (v) => (v.trim() ? null : "이름을 입력하세요"),
     });
     const name = res?.value.trim().replace(/\//g, "-");
     if (!name) return;
@@ -1197,7 +1346,7 @@ export class Sidebar {
   }
 
   private async renameFolder(path: string) {
-    const res = await promptDialog({ title: "폴더 이름 바꾸기", label: "새 이름", value: path.split("/").pop(), confirm: "바꾸기" });
+    const res = await promptDialog({ title: "폴더 이름 바꾸기", label: "새 이름", value: path.split("/").pop(), confirm: "바꾸기", validate: (v) => (v.trim() ? null : "이름을 입력하세요") });
     const name = res?.value.trim().replace(/\//g, "-");
     if (!name) return;
     const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/") + 1) : "";
@@ -1307,23 +1456,4 @@ function gatewayDeleteNote(gone: Session[]): string {
   const users = [...new Set(gone.flatMap((g) => gatewayUsers(g.id, left)))];
   if (!users.length) return "";
   return `<p class="warn-text">삭제하는 세션을 SSH 게이트웨이로 쓰는 다른 세션 ${users.length}개는 게이트웨이를 다시 고를 때까지 연결할 수 없습니다.</p>${gatewayUserList(users)}`;
-}
-
-/** A session row's tooltip: protocol, address and notes. The address and each
- * note line are the user's, kept as written (the title is translated, piece by
- * piece at " · " and line breaks). */
-function rowTitle(s: Session): string {
-  const notes = s.notes ? `\n${s.notes.split("\n").map(userText).join("\n")}` : "";
-  // An absolute time: the tree is not re-rendered as time passes, so "N분 전" would go stale.
-  // With how that connection ended (the history's words), when the history has
-  // it: a record about as recent as the last use (none for one still open).
-  const last = lastConnect(s.id);
-  const record = last && (!s.lastUsed || last.at >= s.lastUsed - 60_000) ? last : undefined;
-  const at = record?.at ?? s.lastUsed;
-  const how = record ? endedWord(record) : null;
-  const used = at ? `\n마지막 연결: ${clockAt(at)}${how ? ` · ${how}` : ""}` : "";
-  // What the app recognised there (the search finds it too): the device's own words, kept as written.
-  const words = [s.options.osLabel, s.options.osName].filter((v): v is string => typeof v === "string" && !!v.trim()).map((v) => v.trim());
-  const device = words.length ? `\n장비: ${userText(words.join(" · "))}` : "";
-  return `${PROTOCOLS[s.protocol].label} · ${userText(endpoint(s))}${used}${device}${notes}`;
 }

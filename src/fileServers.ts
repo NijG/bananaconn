@@ -5,7 +5,7 @@ import { api, on, pickFolder, revealInExplorer, type FileServerKind, type FileSe
 import { writeClipboard } from "./clipboard";
 import { isPublicAddress, logRenderer, type LogEntry } from "./ftpServer";
 import { icon } from "./icons";
-import { errorText, esc, modal, toast } from "./ui";
+import { errorText, esc, flagField, modal, toast } from "./ui";
 import { userText } from "./i18n";
 import { saveLocal } from "./store";
 
@@ -161,7 +161,7 @@ export function openFileServer(kind: FileServerKind) {
         <p class="muted small">${esc(info.hint)}</p>
         <form class="form ftpd-form" autocomplete="off">
           <label class="field"><span>공유할 폴더</span>
-            <div class="inline"><input name="root" spellcheck="false" placeholder="예: D:\\tftp" value="${esc(p.root)}"/>
+            <div class="inline"><input name="root" spellcheck="false" placeholder="${kind === "tftp" ? "예: D:\\tftp" : "예: D:\\공유"}" value="${esc(p.root)}"/>
             <button type="button" class="btn" data-pick>${icon("FolderOpen", 14)}찾아보기</button></div></label>
           <div class="grid-2">
             <label class="field"><span>포트</span><input name="port" type="number" min="1" max="65535" value="${p.port}"/></label>
@@ -229,6 +229,8 @@ export function openFileServer(kind: FileServerKind) {
     if (controls !== drawnControls) {
       drawnControls = controls;
       form.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button").forEach((el) => (el.disabled = !!s || busy));
+      // Greyed out with no word why: said over the fields.
+      form.title = s ? "서버가 실행 중이라 설정을 바꿀 수 없습니다. 바꾸려면 먼저 서버를 중지하세요" : "";
       toggle.disabled = busy;
       toggle.className = `btn ${s ? "btn-danger" : "btn-primary"}`;
       toggle.innerHTML = s ? `${icon("Square", 14)}서버 중지` : `${icon("Play", 14)}서버 시작`;
@@ -251,7 +253,10 @@ export function openFileServer(kind: FileServerKind) {
 
   m.root.querySelector("[data-pick]")!.addEventListener("click", async () => {
     const dir = await pickFolder("공유할 폴더 선택", field("root")!.value || undefined);
-    if (dir) field("root")!.value = dir;
+    if (!dir) return;
+    field("root")!.value = dir;
+    // As if typed: a red mark from starting with no folder goes with it.
+    field("root")!.dispatchEvent(new Event("input", { bubbles: true }));
   });
   m.root.querySelector("[data-clear]")!.addEventListener("click", () => {
     logs[kind].length = 0;
@@ -263,6 +268,8 @@ export function openFileServer(kind: FileServerKind) {
     if (busy) return;
     busy = true;
     render();
+    // The field to fix when a value stops the start (marked once the form is enabled again).
+    let bad: HTMLInputElement | null = null;
     try {
       if (status[kind]) {
         const active = await api.fileServerActive(kind).catch(() => 0);
@@ -272,8 +279,14 @@ export function openFileServer(kind: FileServerKind) {
       } else {
         const port = Number(field("port")!.value);
         const root = field("root")!.value.trim();
-        if (!root) throw new Error("공유할 폴더를 고르세요");
-        if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("포트는 1~65535 사이여야 합니다");
+        if (!root) {
+          bad = field("root");
+          throw new Error("공유할 폴더를 고르세요");
+        }
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+          bad = field("port");
+          throw new Error("포트는 1~65535 사이여야 합니다");
+        }
         const cfg = {
           kind,
           root,
@@ -298,6 +311,7 @@ export function openFileServer(kind: FileServerKind) {
       busy = false;
       notify();
     }
+    flagField(bad);
   });
   render();
 }

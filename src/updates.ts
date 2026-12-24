@@ -144,6 +144,8 @@ async function checkSources(manual: boolean): Promise<{ source: string; info: Aw
 
 /** A manual check asked for while another check was running. */
 let manualQueued = false;
+/** A check asked for (the version in the status bar clicked): said while it runs. */
+let manualRunning = false;
 
 /** Look for a newer version in the update folder. `manual` reports every outcome. */
 export async function checkForUpdate(manual: boolean) {
@@ -158,6 +160,10 @@ export async function checkForUpdate(manual: boolean) {
   }
   update.checking = true;
   lastCheck = Date.now();
+  if (manual) {
+    manualRunning = true;
+    changed();
+  }
   try {
     const { source, info } = await checkSources(manual);
     foundIn = source;
@@ -177,6 +183,7 @@ export async function checkForUpdate(manual: boolean) {
     else if (manual && !auth) toast(errorText(err), "error", 7000);
   } finally {
     update.checking = false;
+    manualRunning = false;
     if (manualQueued) {
       manualQueued = false;
       void checkForUpdate(true);
@@ -234,5 +241,7 @@ export function updateBadge(): string {
   if (update.available) {
     return `<button class="sb-update" data-update title="클릭하면 설치하고 다시 시작합니다">${icon("Download", 13)}v${esc(update.available)} 업데이트</button>`;
   }
-  return update.current ? `<span class="muted">v${esc(update.current)}</span>` : "";
+  if (manualRunning) return `<span class="muted">업데이트 확인 중…</span>`;
+  // The version is where one looks for a newer one: a click checks now.
+  return update.current ? `<button class="sb-tabs sb-ver" data-check-update title="BananaConn 버전 · 누르면 업데이트를 확인합니다">v${esc(update.current)}</button>` : "";
 }
