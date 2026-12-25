@@ -5,6 +5,7 @@
 import { api, pickOpenFile, type Credential, type ImportKeyKind } from "./api";
 import { clearSecretLater, writeClipboard } from "./clipboard";
 import { icon } from "./icons";
+import { onSwitchedSearch, switchedSearchButton } from "./switchedSearch";
 import { detachCredential, reloadCredentials, state, usesCredential } from "./store";
 import { confirmDialog, confirmDiscard, errorText, esc, flagField, formValues, h, listKeys, tabArrows, markTerms, matchesTerms, modal, searchTerms, toast } from "./ui";
 import { userText } from "./i18nTables";
@@ -141,8 +142,9 @@ export function openVault(): Promise<void> {
     const search = m.root.querySelector<HTMLInputElement>(".list-search")!;
     /** Search terms: each must appear in the name or user name. */
     let terms: string[] = [];
+    const hay = (c: (typeof state.credentials)[number]) => `${c.name} ${c.username}`.toLowerCase();
     const renderList = () => {
-      const items = state.credentials.filter((c) => matchesTerms(`${c.name} ${c.username}`.toLowerCase(), terms));
+      const items = state.credentials.filter((c) => matchesTerms(hay(c), terms));
       listEl.innerHTML = items.length
         ? items
             .map(
@@ -153,7 +155,10 @@ export function openVault(): Promise<void> {
               </button>`,
             )
             .join("")
-        : `<p class="muted small pad">${state.credentials.length ? "일치하는 자격 증명이 없습니다." : "저장된 자격 증명이 없습니다."}</p>`;
+        : state.credentials.length
+          ? // "dnsdud": "운영" typed with 한/영 the other way.
+            `<div class="list-none"><p class="muted small">일치하는 자격 증명이 없습니다.</p>${switchedSearchButton(search.value, (t) => state.credentials.some((c) => matchesTerms(hay(c), t)))}</div>`
+          : `<p class="muted small pad">저장된 자격 증명이 없습니다.</p>`;
       listEl.querySelectorAll<HTMLElement>("[data-id]").forEach((b) =>
         b.addEventListener("click", async () => {
           // The one already open: nothing to switch, the typing stays.
@@ -410,6 +415,7 @@ export function openVault(): Promise<void> {
     };
 
     listKeys(search, listEl, "[data-id]");
+    onSwitchedSearch(listEl, search);
     search.addEventListener("input", () => {
       terms = searchTerms(search.value);
       renderList();
@@ -443,7 +449,7 @@ async function generateKey(cred: Credential, done: (path: string, passphrase: st
     width: 520,
     body: `<form class="form" autocomplete="off">
         <div class="field"><span>키 종류</span><div class="seg" role="radiogroup" aria-label="키 종류"><button type="button" role="radio" aria-checked="true" class="on" data-t="ed25519">Ed25519 (권장)</button><button type="button" role="radio" aria-checked="false" data-t="rsa">RSA 4096 (오래된 서버용)</button></div></div>
-        <label class="field"><span>저장 위치</span><input name="path" value="${esc(`${dir}\\${base}`)}" spellcheck="false" /></label>
+        <label class="field"><span>저장 위치</span><input name="path" value="${esc(`${dir}\\${base}`)}" spellcheck="false" /><small class="muted">공개 키는 같은 폴더에 이름 뒤 .pub를 붙여 함께 저장합니다 (같은 이름의 파일이 있으면 만들지 않습니다)</small></label>
         <label class="field"><span>키 암호 (선택)</span><input name="pass" type="password" placeholder="비워 두면 암호 없이 생성" /></label>
         <label class="field"><span>설명 (comment)</span><input name="comment" value="${esc(cred.username ? `${cred.username}@bananaconn` : "bananaconn")}" /></label>
       </form>`,
@@ -460,12 +466,24 @@ async function generateKey(cred: Credential, done: (path: string, passphrase: st
     }),
   );
   tabArrows(m.root.querySelector<HTMLElement>("[role=radiogroup]")!);
-  m.root.querySelector("[data-go]")!.addEventListener("click", async () => {
+  const go = m.root.querySelector<HTMLButtonElement>("[data-go]")!;
+  // Enter in a box makes the key, as the button does (the form has no submit
+  // button of its own, so Enter did nothing); not while an IME composes.
+  m.root.querySelector("form")!.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || e.isComposing || !(e.target instanceof HTMLInputElement)) return;
+    e.preventDefault();
+    go.click();
+  });
+  go.addEventListener("click", async () => {
+    // One at a time: an RSA key takes seconds, and a second click would only
+    // find the first one's file ("already there").
+    if (go.disabled) return;
     const get = (n: string) => m.root.querySelector<HTMLInputElement>(`[name=${n}]`)!.value;
     if (!get("path").trim()) {
       flagField(m.root.querySelector<HTMLInputElement>("[name=path]"));
       return toast("저장 위치를 입력하세요", "warn");
     }
+    go.disabled = true;
     try {
       await api.vaultGenerateKey(get("path"), type, get("pass"), get("comment"));
       toast("키를 만들었습니다. 저장을 누른 뒤 공개 키를 서버에 등록하세요.", "success");
@@ -473,6 +491,8 @@ async function generateKey(cred: Credential, done: (path: string, passphrase: st
       m.close();
     } catch (err) {
       toast(errorText(err), "error");
+    } finally {
+      go.disabled = false;
     }
   });
 }

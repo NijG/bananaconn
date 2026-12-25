@@ -85,6 +85,8 @@ pub struct LogSink {
     /// Where relative paths go (the default logs folder).
     dir: PathBuf,
     day: NaiveDate,
+    /// The file name the template gave when the file was opened (time tokens filled in).
+    named: String,
     line_start: bool,
 }
 
@@ -93,7 +95,8 @@ impl LogSink {
     pub fn open(opts: LogOptions, default_dir: &Path) -> Result<Self, String> {
         let now = Local::now();
         let (file, path) = open_file(&opts, default_dir, &now)?;
-        let mut sink = Self { file: BufWriter::with_capacity(64 * 1024, file), flushed: Instant::now(), path, opts, dir: default_dir.to_path_buf(), day: now.date_naive(), line_start: true };
+        let named = expand_time(opts.path.trim(), &now);
+        let mut sink = Self { file: BufWriter::with_capacity(64 * 1024, file), flushed: Instant::now(), path, opts, dir: default_dir.to_path_buf(), day: now.date_naive(), named, line_start: true };
         if !sink.opts.on_connect.is_empty() {
             let text = expand_time(&sink.opts.on_connect, &now);
             let _ = sink.file.write_all(format!("{text}\r\n").as_bytes());
@@ -110,11 +113,17 @@ impl LogSink {
     pub fn write(&mut self, data: &[u8], idle: bool) {
         let now = Local::now();
         if self.opts.midnight && now.date_naive() != self.day {
-            // New day: continue in the file the template names now.
-            if let Ok((file, path)) = open_file(&self.opts, &self.dir, &now) {
-                let _ = self.file.flush();
-                self.file = BufWriter::with_capacity(64 * 1024, file);
-                self.path = path;
+            // New day: continue in the file the template names now. A name with
+            // no date in it names the same file: kept open, not opened again
+            // ("덮어쓰기" would empty the day's log, "새 파일" start a "-2").
+            let named = expand_time(self.opts.path.trim(), &now);
+            if named != self.named {
+                if let Ok((file, path)) = open_file(&self.opts, &self.dir, &now) {
+                    let _ = self.file.flush();
+                    self.file = BufWriter::with_capacity(64 * 1024, file);
+                    self.path = path;
+                    self.named = named;
+                }
             }
             self.day = now.date_naive();
         }
@@ -208,6 +217,24 @@ mod tests {
         let now = Local.with_ymd_and_hms(2026, 3, 7, 9, 5, 2).unwrap();
         assert_eq!(expand_time("%Y%M%D_%h%m%s", &now), "20260307_090502");
         assert_eq!(expand_time("100%% %S %x %", &now), "100% %S %x %");
+    }
+
+    #[test]
+    fn midnight_without_a_date_keeps_the_same_file() {
+        let dir = std::env::temp_dir().join(format!("bx-termlog-midnight-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let opts = LogOptions { path: "same.log".into(), mode: "overwrite".into(), line_prefix: String::new(), midnight: true, on_connect: String::new(), on_disconnect: String::new() };
+        {
+            let mut log = LogSink::open(opts, &dir).unwrap();
+            log.write(b"before midnight\r\n", false);
+            // The next write is on another day.
+            log.day = log.day.pred_opt().unwrap();
+            log.write(b"after midnight\r\n", false);
+            assert_eq!(log.path(), dir.join("same.log"));
+        }
+        let text = fs::read_to_string(dir.join("same.log")).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(text, "before midnight\r\nafter midnight\r\n");
     }
 
     #[test]

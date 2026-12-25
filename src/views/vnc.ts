@@ -5,10 +5,11 @@ import RFB from "@novnc/novnc";
 import { api } from "../api";
 import { readClipboard, writeClipboard } from "../clipboard";
 import { icon } from "../icons";
-import { endpoint, PROTOCOLS, type Session } from "../model";
-import { contextMenu, errorText, esc, h, promptDialog, toast, setPressed } from "../ui";
+import { endpoint, endpointParts, PROTOCOLS, type Session } from "../model";
+import { contextMenu, errorText, esc, h, promptDialog, toast, setPressed, viewEndpointHtml } from "../ui";
 import { notesButton } from "../sessionNotes";
-import { editSessionButton } from "./editAfterFail";
+import { FULLSCREEN_BUTTON, toggleFullscreen } from "../fullscreen";
+import { checkConnectionButton, editSessionButton } from "./editAfterFail";
 import { patchSession, state, takeSavedSession } from "../store";
 
 type Quality = "fast" | "balanced" | "sharp";
@@ -43,10 +44,13 @@ export class VncView implements View {
   private ai: ViewAi;
   /** The last attempt failed authentication. */
   private authFailed = false;
-  /** The user cancelled the user name or password question of this attempt. */
-  private authCancelled = false;
+  /** The user gave this attempt up (cancelled its user name or password
+   * question, or the gateway's login): not a failure in its history. */
+  private gaveUp = false;
   /** A refusal the server explained (not a wrong password). */
   private securityReason = "";
+  /** What the server said when it refused the password ("Authentication failed"). */
+  private authReason = "";
   /** Prompt for the password even if a credential is stored. */
   private askPassword = false;
 
@@ -68,11 +72,12 @@ export class VncView implements View {
       { class: "view vnc-view" },
       `<div class="view-bar">
          <span class="proto-chip" style="--proto:${p.color}">${icon(p.icon, 14)}${p.label}</span>
-         <span class="view-endpoint" data-i18n-skip>${esc(endpoint(session))}</span>
+         ${viewEndpointHtml(endpointParts(session))}
          <span class="view-state" data-state></span>
          <div class="view-actions">
            <button class="tool" data-act="scale">${icon("Maximize2", 15)}<span>맞춤</span></button>
            <button class="tool" data-act="viewonly">${icon("Eye", 15)}<span>보기 전용</span></button>
+           ${FULLSCREEN_BUTTON()}
            <span class="tool-sep"></span>
            <button class="tool" data-act="paste" data-live title="내 클립보드 내용을 원격으로 보내기">${icon("Copy", 15)}<span>클립보드 보내기</span></button>
            <button class="tool" data-act="cad" data-live title="Ctrl+Alt+Del 보내기">${icon("Keyboard", 15)}<span>Ctrl+Alt+Del</span></button>
@@ -116,6 +121,7 @@ export class VncView implements View {
       if (act === "reconnect") this.reconnect();
       if (act === "quality") this.qualityMenu();
       if (act === "stats") this.toggleStats();
+      if (act === "fullscreen") toggleFullscreen();
     });
     this.syncToggles();
     this.applyQuality();
@@ -235,15 +241,20 @@ export class VncView implements View {
   private async connect() {
     this.setState("connecting");
     this.authFailed = false;
-    this.authCancelled = false;
+    this.gaveUp = false;
     this.securityReason = "";
+    this.authReason = "";
     this.overlay.hidden = false;
     this.overlay.innerHTML = `<div class="overlay-card"><div class="spinner"></div><h3 data-i18n-skip>${esc(endpoint(this.session))}</h3><p>VNC 서버에 연결하는 중...</p></div>`;
     const proxyId = this.proxyId;
     try {
       const tunnelPort = await this.gateway.port();
       if (this.disposed || proxyId !== this.proxyId) return;
-      if (tunnelPort === null) return this.fail("SSH 게이트웨이 연결을 취소했습니다.");
+      if (tunnelPort === null) {
+        this.gaveUp = true;
+        this.setState("closed");
+        return this.showClosed("SSH 게이트웨이 연결을 취소했습니다.");
+      }
       const { url } = tunnelPort
         ? await api.vncProxyStart(proxyId, "127.0.0.1", tunnelPort)
         : await api.vncProxyStart(proxyId, this.session.host, this.session.port ?? 5900);
@@ -281,11 +292,11 @@ export class VncView implements View {
         if (!live()) return;
         const clean = (e as CustomEvent<{ clean: boolean }>).detail?.clean;
         // The user cancelled the sign-in: not a failure to reach the server.
-        if (this.state === "connecting" && this.authCancelled) {
+        if (this.state === "connecting" && this.gaveUp) {
           this.setState("closed");
           this.showClosed("로그인 정보 입력을 취소했습니다.");
         } else if (this.state === "connecting" && this.authFailed)
-          this.fail("VNC 비밀번호가 올바르지 않습니다. 다시 시도하면 비밀번호를 새로 묻습니다.");
+          this.fail("VNC 비밀번호가 올바르지 않습니다. 다시 시도하면 비밀번호를 새로 묻습니다.", this.authReason);
         else if (this.state === "connecting") {
           // The relay knows why the server could not be reached (refused,
           // no answer, unknown host); noVNC only sees the socket close.
@@ -297,6 +308,12 @@ export class VncView implements View {
               if (!live() || id !== this.proxyId) return;
               const detail = this.securityReason ? `VNC 서버가 연결을 거부했습니다: ${this.securityReason}` : why;
               this.fail(detail || "VNC 서버에 연결하지 못했습니다. 호스트와 포트를 확인하세요.");
+              // Not reached at its port: VNC's display numbering is the usual slip.
+              if (!this.securityReason)
+                this.overlay.querySelector(".overlay-card h3")?.insertAdjacentHTML(
+                  "afterend",
+                  `<p class="muted small">VNC 디스플레이 번호를 쓰는 서버는 포트가 5900 + 번호입니다 (:1이면 5901). 세션 편집기나 빠른 연결에 주소:1처럼 적으면 포트로 바꿔 넣습니다.</p>`,
+                );
             });
         }
         else {
@@ -317,9 +334,10 @@ export class VncView implements View {
         }
         // The stored password is wrong: ask on the next attempt instead of
         // reusing it forever.
+        // Said on the card the disconnect brings (with the server's words), not in a toast beside it.
         this.authFailed = true;
         this.askPassword = true;
-        toast(`VNC 인증에 실패했습니다${reason ? `: ${reason}` : ""}`, "error");
+        this.authReason = reason ?? "";
       });
       rfb.addEventListener("desktopname", (e: Event) => {
         if (!live()) return;
@@ -376,7 +394,7 @@ export class VncView implements View {
         const res = await promptDialog({ title: "VNC 사용자 이름", label: `${userText(this.session.host)} 의 사용자 이름`, icon: "User", confirm: "다음" });
         if (rfb !== this.rfb) return;
         if (!res) {
-          this.authCancelled = true;
+          this.gaveUp = true;
           this.end(rfb);
           return;
         }
@@ -401,7 +419,7 @@ export class VncView implements View {
       });
       if (rfb !== this.rfb) return;
       if (!res) {
-        this.authCancelled = true;
+        this.gaveUp = true;
         this.end(rfb);
         return;
       }
@@ -414,19 +432,26 @@ export class VncView implements View {
     rfb.sendCredentials(creds);
   }
 
-  private fail(msg: string) {
+  /** `refused`: what the server said when it turned the login down. */
+  private fail(msg: string, refused?: string) {
     this.setState("error");
-    this.showClosed(msg);
+    this.showClosed(msg, refused);
   }
 
-  private showClosed(msg: string) {
+  historyEnd(): "closed" | null {
+    return this.gaveUp ? "closed" : null;
+  }
+
+  private showClosed(msg: string, refused?: string) {
     this.overlay.hidden = false;
     this.overlay.innerHTML = `<div class="overlay-card">${icon("WifiOff", 26)}<h3>${esc(msg)}</h3>
+      ${refused ? `<p class="key-issue refused">${icon("TriangleAlert", 12)}<span>서버가 로그인을 거부한 이유:</span> <span data-i18n-skip>${esc(refused)}</span></p>` : ""}
       <div class="row"><button class="btn btn-primary" data-o="re">${icon("RotateCw", 15)}다시 연결</button></div></div>`;
     this.overlay.querySelector('[data-o="re"]')!.addEventListener("click", () => this.reconnect());
     // A failure (not a closed session): its address, port or password is fixed in the editor.
     const edit = this.state === "error" && editSessionButton(this.session.id, () => this.el.isConnected && this.reconnect());
     if (edit) this.overlay.querySelector(".overlay-card .row")!.append(edit);
+    if (this.state === "error" && !refused) this.overlay.querySelector(".overlay-card .row")!.append(checkConnectionButton(this.session));
   }
 
   private setScale(on: boolean) {

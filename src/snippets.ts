@@ -5,6 +5,7 @@ import { saveSnippets, state, type Snippet } from "./store";
 import { groupForKind } from "./snippetLibrary";
 import { confirmDialog, confirmDiscard, contextMenu, enterSubmits, esc, formValues, listKeys, markTerms, matchesTerms, modal, promptDialog, searchTerms, toast, type MenuItem } from "./ui";
 import { tr, userText } from "./i18n";
+import { onSwitchedSearch, switchedSearchButton } from "./switchedSearch";
 import { fillSnippetVars, snippetVars } from "./snippetVars";
 
 /** Recorded keystrokes made readable: Enter ⏎, Tab ⇥, Esc ␛, other controls ^X. */
@@ -243,9 +244,8 @@ export function openSnippetManager() {
    * as shown too ("disk" finds "디스크 사용량" in English); the user's own
    * snippets are never translated. */
   let terms: string[] = [];
-  const shown = (s: Snippet) => {
-    return !terms.length || matchesTerms(`${s.name} ${s.group ? tr(s.name) : ""} ${s.text} ${s.group ?? ""}`.toLowerCase(), terms);
-  };
+  const hay = (s: Snippet) => `${s.name} ${s.group ? tr(s.name) : ""} ${s.text} ${s.group ?? ""}`.toLowerCase();
+  const shown = (s: Snippet) => !terms.length || matchesTerms(hay(s), terms);
 
   /** Created with "새 스니펫" but never saved: not written by other commits. */
   const unsaved = new Set<string>();
@@ -278,7 +278,10 @@ export function openSnippetManager() {
           own.length ? `<div class="vault-group">내 스니펫</div>${own.map(item).join("")}` : "",
           ...groups.map((g) => `<div class="vault-group">${esc(g)}</div>${visible.filter((s) => s.group === g).map(item).join("")}`),
         ].join("")
-      : `<p class="muted small pad">${list.length ? "일치하는 스니펫이 없습니다." : "스니펫이 없습니다."}</p>`;
+      : list.length
+        ? // "tjqj": "서버" typed with 한/영 the other way.
+          `<div class="list-none"><p class="muted small">일치하는 스니펫이 없습니다.</p>${switchedSearchButton(search.value, (t) => list.some((s) => matchesTerms(hay(s), t)))}</div>`
+        : `<p class="muted small pad">스니펫이 없습니다.</p>`;
     listEl.querySelectorAll<HTMLElement>("[data-id]").forEach((b) =>
       b.addEventListener("click", async () => {
         // The one already open: nothing to switch, the typing stays.
@@ -355,6 +358,7 @@ export function openSnippetManager() {
   };
 
   listKeys(search, listEl, "[data-id]");
+  onSwitchedSearch(listEl, search);
   search.addEventListener("input", () => {
     terms = searchTerms(search.value);
     render(true);

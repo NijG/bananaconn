@@ -236,6 +236,10 @@ pub struct FileEntry {
     pub size: u64,
     pub modified: Option<u64>,
     pub perm: Option<String>,
+    /// A local file Windows hides (its hidden attribute: AppData, NTUSER.DAT):
+    /// shown with the hidden files, as a dotfile is. Sent only when set.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 #[derive(Deserialize)]
@@ -1112,6 +1116,7 @@ async fn list_sftp(sftp: &SftpSession, path: &str) -> Result<Vec<FileEntry>, Str
             path: full,
             is_dir,
             is_link,
+            hidden: false,
         });
     }
     // Follow links so linked folders can be opened. The requests are
@@ -1176,6 +1181,7 @@ fn list_ftp(ftp: &mut dyn FtpOps, path: &str) -> Result<Vec<FileEntry>, String> 
             modified: f.modified().duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs()),
             perm: ftp_mode(&f).map(|m| perm_string(m, is_dir)),
             name,
+            hidden: false,
         });
     }
     if probed {
@@ -1415,6 +1421,7 @@ async fn stat_sftp(sftp: &SftpSession, path: &str) -> Result<Option<FileEntry>, 
         size: meta.size.unwrap_or(0),
         is_dir,
         is_link,
+        hidden: false,
     }))
 }
 
@@ -2624,6 +2631,7 @@ fn local_list_blocking(path: &str) -> Result<Vec<FileEntry>, String> {
                 size: 0,
                 modified: None,
                 perm: None,
+                hidden: false,
             })
             .collect());
     }
@@ -2632,6 +2640,11 @@ fn local_list_blocking(path: &str) -> Result<Vec<FileEntry>, String> {
     for entry in rd.flatten() {
         let Ok(meta) = entry.metadata() else { continue };
         let is_link = meta.file_type().is_symlink();
+        // The entry's own attribute (a hidden junction such as "Application Data" too).
+        let hidden = {
+            use std::os::windows::fs::MetadataExt;
+            meta.file_attributes() & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN != 0
+        };
         // A DirEntry's metadata describes the link itself; follow it so linked
         // folders (junctions) can be opened. Broken links stay plain entries.
         let meta = if is_link { std::fs::metadata(entry.path()).unwrap_or(meta) } else { meta };
@@ -2647,6 +2660,7 @@ fn local_list_blocking(path: &str) -> Result<Vec<FileEntry>, String> {
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map(|d| d.as_secs()),
             perm: None,
+            hidden,
         });
     }
     Ok(out)
@@ -3693,6 +3707,23 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(res.is_finished(), "connect still hanging after {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn local_list_marks_windows_hidden_files() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN};
+        let dir = std::env::temp_dir().join(format!("bx-hidden-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let secret = dir.join("hidden.txt");
+        std::fs::write(dir.join("shown.txt"), "a").unwrap();
+        std::fs::write(&secret, "b").unwrap();
+        let wide: Vec<u16> = secret.as_os_str().encode_wide().chain(Some(0)).collect();
+        assert_ne!(unsafe { SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_HIDDEN) }, 0);
+        let list = local_list_blocking(&dir.to_string_lossy()).unwrap();
+        let hidden = |n: &str| list.iter().find(|e| e.name == n).map(|e| e.hidden);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((hidden("shown.txt"), hidden("hidden.txt")), (Some(false), Some(true)));
     }
 
     #[test]

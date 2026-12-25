@@ -4,9 +4,9 @@
 
 import { api, on, pickOpenFile, pickSavePath, revealInExplorer } from "../api";
 import { icon } from "../icons";
-import { endpoint, PROTOCOLS, type Session } from "../model";
+import { endpoint, endpointParts, PROTOCOLS, type Session } from "../model";
 import { patchSession } from "../store";
-import { errorText, esc, flagField, formatBytes, h, toast } from "../ui";
+import { errorText, esc, flagField, formatBytes, h, toast, viewEndpointHtml } from "../ui";
 import { notesButton } from "../sessionNotes";
 import { userText } from "../i18n";
 import type { StatusInfo, View, ViewState, Workspace } from "../workspace";
@@ -120,7 +120,7 @@ export class TftpView implements View {
       { class: "view tftp-view" },
       `<div class="view-bar">
          <span class="proto-chip" style="--proto:${p.color}">${icon(p.icon, 14)}${p.label}</span>
-         <span class="view-endpoint" data-i18n-skip>${esc(endpoint(session))}</span>
+         ${viewEndpointHtml(endpointParts(session))}
          <span class="view-state" data-state>연결 없이 파일 단위로 주고받음</span>
          <div class="view-actions"></div>
        </div>

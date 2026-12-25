@@ -5,6 +5,7 @@
 // noVNC over the loopback bridge in vnc.rs. Credentials live in vault.rs.
 
 mod childjob;
+mod charset;
 mod clipboard;
 mod comport;
 mod fileservers;
@@ -123,6 +124,8 @@ pub fn run() {
             importsrc::import_store_key,
             term::term_open,
             term::known_host_forget,
+            term::known_hosts_list,
+            term::known_hosts_remove,
             term::term_write,
             term::term_ack,
             term::windows_build,

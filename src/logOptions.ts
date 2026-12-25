@@ -67,7 +67,6 @@ function installTokenClicks() {
   });
 }
 
-/** The log settings that apply to a session. */
 /** A log file name Windows would run (the backend refuses those, see
  * remote.rs runs_when_opened): said when saving, not at the next connect. */
 export function runnableLogName(template: string): boolean {
@@ -76,6 +75,7 @@ export function runnableLogName(template: string): boolean {
 }
 const RUNNABLE = new Set("exe com bat cmd vbs vbe js jse wsf wsh msc ps1 psm1 hta lnk url scr msi msp pif cpl reg jar application appref-ms gadget inf scf".split(" "));
 
+/** The log settings that apply to a session. */
 export function logConfig(s: Session): LogConfig {
   const o = s.options;
   const g = state.settings;
@@ -129,8 +129,9 @@ export function backendLogOptions(c: LogConfig, s: Session) {
   };
 }
 
-/** Preview of a template with every token filled in for now. */
-export function previewPath(template: string, s: Session, now = new Date()): string {
+/** Preview of a template with every token filled in for now (as a file
+ * name: characters Windows forbids in a value replaced; else as a line). */
+function previewPath(template: string, s: Session, now = new Date(), forFileName = true): string {
   const two = (n: number) => String(n).padStart(2, "0");
   const time: Record<string, string> = {
     Y: String(now.getFullYear()),
@@ -141,15 +142,41 @@ export function previewPath(template: string, s: Session, now = new Date()): str
     s: two(now.getSeconds()),
     t: String(now.getMilliseconds()).padStart(3, "0"),
   };
-  return fillSession(template, s, true).replace(/%([YMDhmst%])/g, (_m, k: string) => (k === "%" ? "%" : time[k]));
+  return fillSession(template, s, forFileName).replace(/%([YMDhmst%])/g, (_m, k: string) => (k === "%" ? "%" : time[k]));
+}
+
+/** The file name part as termlog.rs safe_file_name leaves it: characters
+ * Windows refuses become "_", trailing blanks and dots go. */
+function safeFileName(path: string): string {
+  const cut = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/")) + 1;
+  const name = path.slice(cut).replace(/[<>:"|?*\x00-\x1f]/g, "_").replace(/[ .]+$/, "");
+  return path.slice(0, cut) + (name || "log.txt");
+}
+
+/** Where the log will be written, as the backend names it: the template filled
+ * in for now, a relative one under `folder` (the default logs folder, when known). */
+export function previewLogPath(template: string, s: Session, folder: string): string {
+  const p = safeFileName(previewPath(template, s));
+  return folder && !/^([a-z]:[\\/]|[\\/]{2})/i.test(p) ? `${folder}\\${p}` : p;
 }
 
 /** A stand-in session so Settings can preview the default template. */
 const SAMPLE_SESSION: Session = { ...newSession("ssh"), name: "myserver", host: "10.0.0.5", username: "admin", port: 22 };
 
 /** Preview the app-wide default template (Settings) with placeholder values. */
-export function previewDefaultPath(template: string): string {
-  return previewPath(template, SAMPLE_SESSION);
+export function previewDefaultPath(template: string, folder = ""): string {
+  return previewLogPath(template, SAMPLE_SESSION, folder);
+}
+
+/** A few lines as the log file reads with these settings (termlog.rs): the
+ * start line, two output lines each with its prefix, the end line; filled in
+ * for now and the sample session. Empty when none of the three is set. */
+export function previewLogLines(c: Pick<LogConfig, "linePrefix" | "onConnect" | "onDisconnect">, now = new Date()): string {
+  if (!c.linePrefix && !c.onConnect && !c.onDisconnect) return "";
+  const line = (t: string) => previewPath(t, SAMPLE_SESSION, now, false);
+  const prefix = line(c.linePrefix);
+  const output = [`${SAMPLE_SESSION.username}@${SAMPLE_SESSION.name}:~$ hostname`, SAMPLE_SESSION.name].map((l) => prefix + l);
+  return [...(c.onConnect ? [line(c.onConnect)] : []), ...output, ...(c.onDisconnect ? [line(c.onDisconnect)] : [])].join("\n");
 }
 
 /** Form fields for log settings; `name` maps a field key to its form name. */
@@ -172,13 +199,55 @@ export function logFields(c: Omit<LogConfig, "auto"> & { auto?: boolean }, name:
         <label class="field"><span>기록을 끝낼 때</span><input name="${name("onDisconnect")}" value="${esc(c.onDisconnect)}" spellcheck="false" placeholder="예: ===== 종료 %h:%m:%s ====="/></label>
       </div>
       <label class="check"><input type="checkbox" name="${name("midnight")}" ${c.midnight ? "checked" : ""}/> 자정이 지나면 새 파일로 이어서 기록 (파일 이름에 %D가 있어야 합니다)</label>
+      <small class="key-issue" data-log-midnight-note hidden>${icon("TriangleAlert", 12)}<span>파일 이름에 %D(일)가 없어 자정이 지나도 같은 파일에 이어서 기록합니다.</span></small>
       ${autoLabel ? `<label class="check"><input type="checkbox" name="${name("auto")}" ${c.auto ? "checked" : ""}/> ${autoLabel}</label>` : ""}
       ${logTokens()}
+      <div class="log-lines" data-log-lines-box hidden><span class="muted small">기록되는 내용 예시:</span><pre class="log-lines-preview" data-log-lines data-i18n-skip></pre></div>
     </div>`;
 }
 
+/** The log fields' own behaviour: the folder button, the midnight note and
+ * the lines' example, kept in step with what is typed. */
+export function wireLogFields(root: HTMLElement, name: (key: string) => string) {
+  wireLogBrowse(root, name);
+  wireLogMidnightNote(root, name);
+  wireLogLines(root, name);
+}
+
+/** The example of the lines under the fields, redrawn as the prefix and the
+ * start and end lines are typed (a token button types too). */
+function wireLogLines(root: HTMLElement, name: (key: string) => string) {
+  const box = root.querySelector<HTMLElement>("[data-log-lines-box]");
+  const pre = box?.querySelector<HTMLElement>("[data-log-lines]");
+  const field = (k: string) => root.querySelector<HTMLInputElement>(`[name="${name(k)}"]`);
+  const inputs = [field("linePrefix"), field("onConnect"), field("onDisconnect")];
+  if (!box || !pre || inputs.some((i) => !i)) return;
+  const [linePrefix, onConnect, onDisconnect] = inputs as HTMLInputElement[];
+  const draw = () => {
+    const text = previewLogLines({ linePrefix: linePrefix.value, onConnect: onConnect.value, onDisconnect: onDisconnect.value });
+    box.hidden = !text;
+    pre.textContent = text;
+  };
+  for (const i of inputs) i!.addEventListener("input", draw);
+  draw();
+}
+
+/** The midnight rollover checked with a file name that has no day in it:
+ * said beside the box (the same file goes on; termlog.rs keeps it open). */
+function wireLogMidnightNote(root: HTMLElement, name: (key: string) => string) {
+  const path = root.querySelector<HTMLInputElement>(`[name="${name("path")}"]`);
+  const box = root.querySelector<HTMLInputElement>(`[name="${name("midnight")}"]`);
+  const note = root.querySelector<HTMLElement>("[data-log-midnight-note]");
+  if (!path || !box || !note) return;
+  // An empty name is the settings' template (as logConfig reads it).
+  const sync = () => (note.hidden = !box.checked || (path.value.trim() || state.settings.logTemplate).includes("%D"));
+  path.addEventListener("input", sync);
+  box.addEventListener("change", sync);
+  sync();
+}
+
 /** "Browse" next to the path field: keep the file name template, pick the folder. */
-export function wireLogBrowse(root: HTMLElement, name: (key: string) => string) {
+function wireLogBrowse(root: HTMLElement, name: (key: string) => string) {
   root.querySelectorAll<HTMLButtonElement>("[data-log-browse]").forEach((b) =>
     b.addEventListener("click", async () => {
       const input = root.querySelector<HTMLInputElement>(`[name="${name("path")}"]`)!;

@@ -44,6 +44,10 @@ export interface ParsedImport {
    * (SecureCRT: a firewall, or another session not imported): they connect
    * directly, which may not get through. `route`: the source's setting. */
   routeNotes?: { sessionId: string; route: string }[];
+  /** SSH sessions the source read in a character set other than UTF-8
+   * (PuTTY's EUC-KR): SSH output reaches this app as UTF-8 (ssh.exe), so
+   * the review says how to fix text that shows garbled. */
+  charsetNotes?: string[];
 }
 
 const empty = (): ParsedImport => ({ sessions: [], skipped: [] });
@@ -70,6 +74,8 @@ function add(
     keyNote?: string;
     /** The source's own description of the session, kept in the notes. */
     description?: string;
+    /** The source's name for the host's character set (PuTTY "CP949"). */
+    charset?: string;
   },
   unsupported?: string,
 ) {
@@ -91,6 +97,12 @@ function add(
   if (unusableHost(host)) return out.skipped.push({ name, reason: "호스트 이름이 올바르지 않습니다" });
   const port = s.protocol === "serial" ? 0 : (given ?? t?.port ?? PROTOCOLS[s.protocol].port);
   const id = crypto.randomUUID();
+  // Telnet and serial read the host's character set themselves; SSH cannot
+  // (its output comes decoded by ssh.exe), so the review tells.
+  const charset = importedCharset(s.charset);
+  const options = { ...(s.options ?? {}) };
+  if (charset && (s.protocol === "telnet" || s.protocol === "serial")) options.charset = charset;
+  if (charset && s.protocol === "ssh") (out.charsetNotes ??= []).push(id);
   out.sessions.push({
     id,
     name,
@@ -101,7 +113,7 @@ function add(
     credentialId: null,
     folder: s.folder ?? "",
     notes: [s.description?.trim(), `${source}에서 가져옴`].filter(Boolean).join("\n"),
-    options: s.options ?? {},
+    options,
     createdAt: Date.now(),
     lastUsed: null,
   });
@@ -587,6 +599,18 @@ export function puttyForwards(text: string): string {
   return lines.join("\n");
 }
 
+/** Another program's name for a host's character set (PuTTY "CP949",
+ * "EUC-KR") as a session's charset option (sessionEditor.ts CHARSETS,
+ * charset.rs); undefined for UTF-8 and the ones with no counterpart here. */
+export function importedCharset(name: string | undefined): string | undefined {
+  const n = (name ?? "").toLowerCase().replace(/[\s_-]/g, "");
+  if (/^(euckr|cp949|ms949|uhc|ksc5601|windows949|949\b)/.test(n)) return "euc-kr";
+  if (/^(shiftjis|sjis|cp932|ms932|windows31j|932\b)/.test(n)) return "shift_jis";
+  if (/^(gbk|gb2312|gb18030|euccn|cp936|ms936|936\b)/.test(n)) return "gbk";
+  if (/^(big5|cp950|ms950|950\b)/.test(n)) return "big5";
+  return undefined;
+}
+
 /** PuTTY's SSH settings that have a counterpart here: port forwards, agent
  * forwarding (both security options, kept only when the review keeps them),
  * compression and the keepalive interval (seconds; older versions: minutes). */
@@ -633,6 +657,8 @@ export function parsePuttyReg(text: string, source: "PuTTY" | "KiTTY"): ParsedIm
         options: serial
           ? { baud: Number(v.get("SerialSpeed") ?? 9600), dataBits: Number(v.get("SerialDataBits") ?? 8), parity, stopBits: Number(v.get("SerialStopHalfbits") ?? 2) >= 4 ? 2 : 1, flow, keyMode: "network" }
           : { ...puttyProxy(v), ...(protocol === "ssh" ? puttySsh(v) : {}) },
+        // Window → Translation → "Remote character set".
+        charset: v.get("LineCodePage"),
         // Connection → SSH → Auth → private key file (.ppk), linked as a key
         // credential on import like SecureCRT's.
         keyPath: protocol === "ssh" ? v.get("PublicKeyFile") : undefined,

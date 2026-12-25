@@ -141,6 +141,15 @@ function mockLine(id: string, data: string): string {
 
 // MobaXterm.ini sample in the bookmark format observed in MobaXterm 26.5.
 const MOBA_TAIL = "%%-1%-1%%%22%%0%0%0%%%-1%0%0%0%%1080%%0%0%1#MobaFont%10%0%0%-1%15%236,236,236%30,30,30%180,180,192%0%-1%0%%xterm%-1%-1%_Std_Colors_0_%80%24%0%1%-1%<none>%%0%0%-1#0# #-1";
+
+/** ~/.ssh/known_hosts lines for the preview (the security settings' list). */
+let mockKnownHosts = [
+  { hosts: "192.168.0.10", hashed: false, marker: "", keyType: "ssh-ed25519", fingerprint: "SHA256:qJ0kC9m4cV2vX8Y1hTn5wR7pLz3sDf6GuA0bEo2iKyM", line: 1 },
+  { hosts: "[nas.local]:2222,192.168.0.20", hashed: false, marker: "", keyType: "ecdsa-sha2-nistp256", fingerprint: "SHA256:Vt3Rk8yQ1nP5wZx2cL7mHa9DsF4gJ6uB0eTiO2rWqYs", line: 2 },
+  { hosts: "", hashed: true, marker: "", keyType: "ssh-rsa", fingerprint: "SHA256:Lm4Nq2Wx8Ys1Tz5Ua7Vb3Rc9Pd6Oe0Kf2Jg4Hh8Gi1E", line: 3 },
+  { hosts: "*.lab.example", hashed: false, marker: "@cert-authority", keyType: "ssh-ed25519", fingerprint: "SHA256:Zx9Yw8Vu7Ts6Rq5Po4Nm3Lk2Ji1Hg0Fe9Dc8Ba7Zy6X", line: 4 },
+];
+
 export const MOBA_SAMPLE = [
   "[Misc]",
   "Theme=0",
@@ -404,7 +413,8 @@ export async function mockInvoke(cmd: string, a: Record<string, any>): Promise<u
       return [1_700_000_000_000, (String(a.path).includes("big") ? 1_610_612_736 : 1_200_000) + (Date.now() % 100_000) * 37];
     case "local_list":
       if (!a.path) return fake("", [["C:\\", true, 0], ["E:\\", true, 0]]).map((e) => ({ ...e, path: e.name }));
-      return fake(a.path, [
+      // The user folder's Windows-hidden items (shown only with the hidden files).
+      return [...(/\\me$/i.test(String(a.path)) ? fake(a.path, [["AppData", true, 0], ["NTUSER.DAT", false, 2_621_440]]).map((e) => ({ ...e, hidden: true })) : []), ...fake(a.path, [
         ["Desktop", true, 0],
         ["Documents", true, 0],
         ["Downloads", true, 0],
@@ -416,7 +426,7 @@ export async function mockInvoke(cmd: string, a: Record<string, any>): Promise<u
         // Saved in Notepad (CRLF): the "bad interpreter: ^M" warning on upload.
         ["install.sh", false, 58],
         ["backup.zip", false, 734_003_200],
-      ]);
+      ])];
     case "transfer": {
       const total = 50_000_000;
       for (let done = 0; done <= total; done += 5_000_000) {
@@ -484,7 +494,7 @@ ${a.host}에 대한 Ping 통계:
     패킷: 보냄 = ${a.count}, 받음 = ${a.count}, 손실 = 0 (0% 손실)`;
     case "net_ports":
       // 22, 80 and the TLS ports 443 and 8443 answer (8443: an expired self-signed certificate, net_tls).
-      return a.ports.map((p: number) => { const open = [22, 80, 443, 8443].includes(p); return { port: p, open, ms: open ? 3 : null, detail: open ? "열림" : "닫힘 (연결 거부)" }; });
+      return a.ports.map((p: number) => { const open = [22, 80, 443, 8443].includes(p); return { port: p, open, ms: open ? 3 : null, state: open ? "open" : "refused", detail: open ? "열림" : "닫힘 (연결 거부)" }; });
     case "net_sweep": {
       // The host addresses of the range, as nettools.rs sweep_targets has them.
       const num = String(a.network).split(".").reduce((n: number, o: string) => n * 256 + Number(o), 0);
@@ -599,7 +609,7 @@ ${a.host}에 대한 Ping 통계:
         });
         mockEmit("syslog-batch", { messages, dropped: 0, unsaved: 0, fileError: null });
       }, 1000);
-      syslogMock = { status: { port: a.port, lan: a.lan, addresses: [`udp://127.0.0.1:${a.port}`], file: a.file ?? null }, timer };
+      syslogMock = { status: { port: a.port, lan: a.lan, addresses: [...(a.lan ? [`udp://192.168.0.10:${a.port}`] : []), `udp://127.0.0.1:${a.port}`], file: a.file ?? null }, timer };
       return syslogMock.status;
     }
     case "file_server_active":
@@ -607,6 +617,9 @@ ${a.host}에 대한 Ping 통계:
     case "file_server_start": {
       const c = a.config;
       if (!c.root) throw "공유할 폴더가 없습니다. 폴더를 다시 선택하세요.";
+      // As the server: Basic auth needs both, the password at least 4 bytes.
+      if (c.kind === "http" && (c.username || c.password) && (!c.username || new TextEncoder().encode(c.password ?? "").length < 4))
+        throw "사용자 이름과 4자 이상의 비밀번호를 함께 정하세요(인증을 쓰지 않으려면 둘 다 비우세요)";
       setTimeout(() => mockEmit("file-server-event", { server: c.kind, kind: "started", user: "", detail: `${c.kind}://127.0.0.1:${c.port}` }), 50);
       const started = { kind: c.kind, root: c.root, port: c.port, lan: c.lan, readOnly: c.kind === "http" || c.readOnly, keepPrevious: c.kind === "tftp" && !c.readOnly && !!c.keepPrevious, auth: !!c.username, addresses: [...(c.lan ? [`${c.kind}://192.168.0.10:${c.port}`] : []), `${c.kind}://127.0.0.1:${c.port}`] };
       fileServersMock.set(c.kind, started);
@@ -648,7 +661,7 @@ ${a.host}에 대한 Ping 통계:
       return;
     case "registry_export":
       return a.key.includes("PuTTY")
-        ? 'Windows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\Default%20Settings]\r\n"HostName"=""\r\n\r\n[HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\core%20sw01]\r\n"HostName"="10.9.0.1"\r\n"PortNumber"=dword:00000016\r\n"Protocol"="ssh"\r\n"UserName"="netops"\r\n\r\n[HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\console]\r\n"Protocol"="serial"\r\n"SerialLine"="COM4"\r\n"SerialSpeed"=dword:00002580\r\n'
+        ? 'Windows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\Default%20Settings]\r\n"HostName"=""\r\n\r\n[HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\core%20sw01]\r\n"HostName"="10.9.0.1"\r\n"PortNumber"=dword:00000016\r\n"Protocol"="ssh"\r\n"UserName"="netops"\r\n"LineCodePage"="CP949"\r\n\r\n[HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\legacy%20aix]\r\n"HostName"="10.9.0.7"\r\n"Protocol"="telnet"\r\n"UserName"="oper"\r\n"LineCodePage"="EUC-KR"\r\n\r\n[HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\console]\r\n"Protocol"="serial"\r\n"SerialLine"="COM4"\r\n"SerialSpeed"=dword:00002580\r\n'
         : "";
     case "import_scan":
       // A too-large file too, so the review's "skipped" list shows it.
@@ -660,6 +673,13 @@ ${a.host}에 대한 Ping 통계:
       return [];
     case "known_host_forget":
       return true;
+    case "known_hosts_list":
+      return mockKnownHosts;
+    case "known_hosts_remove": {
+      const before = mockKnownHosts.length;
+      mockKnownHosts = mockKnownHosts.filter((k) => !k.hosts.split(",").some((n) => (a.names as string[]).includes(n)));
+      return mockKnownHosts.length < before;
+    }
     case "import_store_key":
       return `C:\\Users\\me\\.ssh\\${a.name}`;
     case "import_check_keys":

@@ -7,11 +7,11 @@ import { proxyOf } from "../proxy";
 import { writeClipboard } from "../clipboard";
 import { icon } from "../icons";
 import { actionFor, keyHint, withKey } from "../keymap";
-import { defaultPort, DRAG_FROM_THIS_APP, endpoint, PROTOCOLS, REMOTE_PATHS_DRAG, type Session } from "../model";
+import { defaultPort, DRAG_FROM_THIS_APP, endpoint, endpointParts, PROTOCOLS, REMOTE_PATHS_DRAG, type Session } from "../model";
 import { natural } from "../sessionOrder";
 import { patchSession, reloadCredentials, saveLocal, state as store, takeSavedSession } from "../store";
 import { forgetHostKey } from "../hostKeys";
-import { canOsNotify, choiceDialog, filterClear, ensureNotifyPermission, confirmDialog, contextMenu, errorText, esc, formatBytes, formatDate, h, markTerms, matchesTerms, modal, osNotify, promptDialog, requestAttention, searchTerms, timestamp, toast, setPressed, type MenuItem } from "../ui";
+import { canOsNotify, choiceDialog, filterClear, ensureNotifyPermission, confirmDialog, contextMenu, errorText, esc, formatBytes, formatDate, h, markTerms, matchesTerms, modal, osNotify, promptDialog, requestAttention, searchTerms, timestamp, toast, setPressed, type MenuItem, viewEndpointHtml } from "../ui";
 import { shellQuote } from "../shellQuote";
 import { archiveCommands } from "../archiveCommands";
 import { STATE_TEXT, type StatusInfo, type View, type ViewState, type Workspace } from "../workspace";
@@ -142,6 +142,8 @@ function isSafeLocalName(name: string): boolean {
  * of an SSH tab to the same server share them. Kept on this PC. */
 const BOOKMARKS = "bx.folderBookmarks";
 const MAX_BOOKMARKS = 30;
+/** This PC's own bookmarked folders, under the same key: one list for every server. */
+const LOCAL_BOOKMARKS = "local";
 
 function bookmarkMap(): Record<string, string[]> {
   try {
@@ -278,6 +280,12 @@ function routeProgress() {
   });
 }
 
+/** The pane's footer under a filter: the matches, their files' size, and the folder's count. */
+function filteredFoot(vis: FileEntry[], all: number): string {
+  const size = vis.reduce((n, e) => (e.isDir ? n : n + e.size), 0);
+  return `필터에 맞는 항목 ${vis.length}개${vis.some((e) => !e.isDir) ? ` · ${formatBytes(size)}` : ""} · 전체 ${all}개`;
+}
+
 class Pane {
   el: HTMLElement;
   path = "";
@@ -330,8 +338,8 @@ class Pane {
        <div class="pane-path">
          <input class="path-input" spellcheck="false" title="경로를 입력하고 Enter를 누르면 그 폴더로 이동합니다 · Esc: 원래 경로로" />
          <label class="pane-filter" title="이름으로 거르기">${icon("Search", 13)}<input placeholder="필터" spellcheck="false" />${filterClear()}</label>
-         <button class="tool" data-p="hidden" title="숨김 파일(.으로 시작) 표시">${icon("Eye", 15)}</button>
-         ${remote ? `<button class="tool" data-p="bookmarks" title="즐겨찾는 폴더">${icon("Star", 15)}</button>` : ""}
+         <button class="tool" data-p="hidden" title="${remote ? "숨김 파일(.으로 시작) 표시" : "숨김 파일(Windows 숨김 속성 또는 .으로 시작) 표시"}">${icon("Eye", 15)}</button>
+         <button class="tool" data-p="bookmarks" title="즐겨찾는 폴더">${icon("Star", 15)}</button>
        </div>
        <div class="file-head" style="--cols:${remote ? "var(--cols-remote)" : "var(--cols-local)"}">
          <button data-sort="name" title="누르면 이 열로 정렬 (다시 누르면 반대 순서)">이름</button><button data-sort="size" title="누르면 이 열로 정렬 (다시 누르면 반대 순서)">크기</button>
@@ -399,14 +407,14 @@ class Pane {
     if (to !== undefined) void this.load(to, "forward");
   }
 
-  /** `nav`: a step back or forward through the history (others start a new branch). */
-  /** True once `path` is the folder shown; false when it could not be read
-   * (said) or a later request took its place. */
   /** The folder shown, as the path box shows it. */
   private shownPath() {
     return this.path || (this.side === "local" ? "내 PC (드라이브)" : "/");
   }
 
+  /** `nav`: a step back or forward through the history (others start a new branch). */
+  /** True once `path` is the folder shown; false when it could not be read
+   * (said) or a later request took its place. */
   async load(path: string, nav?: "back" | "forward"): Promise<boolean> {
     // "C:" alone means the current folder of drive C to Windows, while joins
     // would put files in C: — always use the drive's root.
@@ -491,15 +499,20 @@ class Pane {
   private visible(): FileEntry[] {
     // "log 2025" finds "app-2025-10.log", as the session searches match.
     const terms = (this.filterTerms = searchTerms(this.filter));
-    return this.entries.filter((e) => (Pane.showHidden || !e.name.startsWith(".")) && matchesTerms(e.name.toLowerCase(), terms));
+    return this.entries.filter((e) => (Pane.showHidden || (!e.name.startsWith(".") && !e.hidden)) && matchesTerms(e.name.toLowerCase(), terms));
   }
 
-  /** The star in the remote path bar: bookmark the folder shown (or take it
+  /** Whose bookmarked folders this pane offers: the server's, or this PC's own (one list). */
+  private get bookmarkKey(): string {
+    return this.side === "remote" ? this.owner.bookmarkKey : LOCAL_BOOKMARKS;
+  }
+
+  /** The star in the path bar: bookmark the folder shown (or take it
    * off), and go to any bookmarked folder. */
   private bookmarkMenu() {
     const btn = this.el.querySelector<HTMLElement>('[data-p="bookmarks"]')!;
     const r = btn.getBoundingClientRect();
-    const server = this.owner.bookmarkKey;
+    const server = this.bookmarkKey;
     const list = folderBookmarks(server);
     const recent = recentEdits(server);
     const here = this.path;
@@ -559,7 +572,7 @@ class Pane {
     this.pathInput.value = this.shownPath();
     this.el.querySelector<HTMLButtonElement>('[data-p="back"]')!.disabled = !this.back.length;
     this.el.querySelector<HTMLButtonElement>('[data-p="forward"]')!.disabled = !this.forward.length;
-    if (this.side === "remote") setPressed(this.el.querySelector('[data-p="bookmarks"]'), !!this.path && folderBookmarks(this.owner.bookmarkKey).includes(this.path));
+    setPressed(this.el.querySelector('[data-p="bookmarks"]'), !!this.path && folderBookmarks(this.bookmarkKey).includes(this.path));
     this.el.querySelectorAll<HTMLElement>("[data-sort]").forEach((b) => {
       b.classList.toggle("sorted", b.dataset.sort === this.sortKey);
       b.dataset.dir = this.sortDir > 0 ? "asc" : "desc";
@@ -568,14 +581,14 @@ class Pane {
     this.drawn = null;
     if (!this.rows.length) {
       // Not empty, only hidden: by the filter (cleared here) or as dotfiles (shown here).
-      const why = !this.entries.length ? "" : this.filter ? `<p>조건에 맞는 항목이 없습니다</p><button type="button" class="btn btn-sm" data-empty-act="filter">${icon("X", 13)}필터 지우기</button>` : `<p>숨김 파일(.으로 시작)만 있습니다</p><button type="button" class="btn btn-sm" data-empty-act="hidden">${icon("Eye", 13)}숨김 파일 보기</button>`;
+      const why = !this.entries.length ? "" : this.filter ? `<p>조건에 맞는 항목이 없습니다</p><button type="button" class="btn btn-sm" data-empty-act="filter">${icon("X", 13)}필터 지우기</button>` : `<p>${this.side === "remote" ? "숨김 파일(.으로 시작)만 있습니다" : "숨김 파일만 있습니다"}</p><button type="button" class="btn btn-sm" data-empty-act="hidden">${icon("Eye", 13)}숨김 파일 보기</button>`;
       this.listEl.innerHTML = `<div class="file-empty">${icon("FolderOpen", 26)}${why || "<p>빈 폴더입니다</p>"}</div>`;
     } else if (this.rows.length <= VIRTUAL_MIN) {
       this.listEl.innerHTML = this.rows.map((e) => this.rowHtml(e)).join("");
     } else {
       this.drawWindow();
     }
-    this.renderFoot(this.entries.length - vis.length);
+    this.renderFoot(vis);
   }
 
   /** Where this folder's links lead, as looked up on hover ("→ releases/v2"),
@@ -655,16 +668,37 @@ class Pane {
       `<div class="file-spacer" style="height:${(n - last) * ROW_H}px"></div>`;
   }
 
-  private renderFoot(hidden = this.entries.length - this.visible().length) {
+  private renderFoot(vis = this.visible()) {
+    const hidden = this.entries.length - vis.length;
     const files = this.entries.filter((e) => !e.isDir).length;
     const dirs = this.entries.length - files;
     const sel = this.selection();
-    const selSize = sel.filter((e) => !e.isDir).reduce((n, e) => n + e.size, 0);
+    const selFiles = sel.filter((e) => !e.isDir);
+    const selSize = selFiles.reduce((n, e) => n + e.size, 0);
     // The folder's files together (its subfolders' contents are not listed, so not counted).
     const total = files ? this.entries.reduce((n, e) => (e.isDir ? n : n + e.size), 0) : 0;
-    this.el.querySelector(".pane-foot")!.textContent = sel.length
-      ? `${sel.length}개 선택 · ${formatBytes(selSize)}`
-      : `폴더 ${dirs}개 · 파일 ${files}개${hidden ? ` · ${hidden}개 숨김` : ""}${files ? ` · ${formatBytes(total)}` : ""}`;
+    // A folder's size is not in the list (it would read "0 B"): only the
+    // files' sizes, and for folders alone where theirs is found.
+    // The send button counts what it will send ("업로드 2개"); where to is in its tooltip.
+    const word = this.side === "remote" ? "다운로드" : "업로드";
+    const label = this.el.querySelector<HTMLElement>('[data-p="send"] .btn-label')!;
+    const text = sel.length ? `${word} ${sel.length}개` : word;
+    if (label.textContent !== text) label.textContent = text;
+    const foot = sel.length
+      ? !selFiles.length
+        ? `폴더 ${sel.length}개 선택 · 크기는 오른쪽 클릭 → 폴더 크기 계산`
+        : selFiles.length < sel.length
+          ? `${sel.length}개 선택 · 파일 ${formatBytes(selSize)} (폴더 제외)`
+          : `${sel.length}개 선택 · ${formatBytes(selSize)}`
+      : this.filterTerms.length
+        ? // Filtered: what is shown, of how many (not "3 folders · 8 files ·
+          // 11 hidden" above an empty list, the filter's misses counted as hidden).
+          filteredFoot(vis, this.entries.length)
+        : `폴더 ${dirs}개 · 파일 ${files}개${hidden ? ` · ${hidden}개 숨김` : ""}${files ? ` · ${formatBytes(total)}` : ""}`;
+    // Files kept out of the list, said in words with a way to show them (the
+    // eye button's toggle, which few find): not for a filter's misses.
+    const show = !sel.length && !this.filterTerms.length && hidden ? ` <button type="button" class="foot-link" data-show-hidden>숨김 파일 보기</button>` : "";
+    this.el.querySelector(".pane-foot")!.innerHTML = `<span>${esc(foot)}</span>${show}`;
   }
 
   selection(): FileEntry[] {
@@ -786,6 +820,15 @@ class Pane {
         else toast("보낼 파일이나 폴더를 먼저 클릭해 고르세요. 반대쪽 목록으로 끌어다 놓아도 됩니다.", "warn");
       }
     });
+    // The send button's tooltip names the folder it sends to (the other pane's,
+    // as it is when the pointer or focus comes, so a move there is followed).
+    const send = this.el.querySelector<HTMLElement>('[data-p="send"]')!;
+    const sendTip = () => {
+      const other = this.owner.pane(this.side === "remote" ? "local" : "remote");
+      send.title = `${this.side === "remote" ? "선택한 항목을 내 PC로 내려받기" : "선택한 항목을 서버로 올리기"}\n받을 폴더: ${other.shownPath()}`;
+    };
+    send.addEventListener("pointerenter", sendTip);
+    send.addEventListener("focus", sendTip);
     // Typing in the filter re-renders once the keys pause (big folders).
     let filterTimer = 0;
     this.filterInput.addEventListener("input", () => {
@@ -808,6 +851,10 @@ class Pane {
       Pane.showHidden = !Pane.showHidden;
       saveLocal("bx.showHidden", Pane.showHidden ? "1" : "0");
       this.owner.onHiddenToggled();
+    });
+    // The footer's "숨김 파일 보기": the same toggle.
+    this.el.querySelector(".pane-foot")!.addEventListener("click", (e) => {
+      if ((e.target as HTMLElement).closest("[data-show-hidden]")) this.el.querySelector<HTMLElement>('[data-p="hidden"]')!.click();
     });
     this.pathInput.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
@@ -971,7 +1018,8 @@ class Pane {
       ...(target?.isDir ? [{ label: "열기", icon: "FolderOpen", action: () => this.load(target.path) }] : []),
       ...(remote && target && !target.isDir
         ? [
-            { label: "편집", icon: "FileText", hint: "더블클릭", disabled: target.size > EDITOR_MAX, action: () => this.owner.openEditor(target) },
+            // Too big for the editor: why it is off (a double-click downloads it then).
+            { label: "편집", icon: "FileText", hint: target.size > EDITOR_MAX ? "5MB 이하만" : "더블클릭", disabled: target.size > EDITOR_MAX, action: () => this.owner.openEditor(target) },
             { label: "내 PC 앱으로 열어 편집", icon: "ExternalLink", hint: "저장하면 자동 업로드", action: () => this.owner.editRemote(target) },
             // A dated copy beside it before a change ("cp -p" keeps its mode and
             // time), on the SSH terminal's input line. Not a Windows server's shell.
@@ -1894,6 +1942,9 @@ export class FilesView implements View, EditorHost {
   private jobsEl: HTMLElement;
   private overlay: HTMLElement;
   private disposed = false;
+  /** The user gave the current attempt up (a login or key passphrase not
+   * given, a server key or certificate not trusted): not a failure in its history. */
+  private gaveUp = false;
   private unsubscribeLang: () => void = () => {};
   private editing: EditWatch[] = [];
   private editTimer = 0;
@@ -1906,8 +1957,11 @@ export class FilesView implements View, EditorHost {
   constructor(
     private session: Session,
     private ws: Workspace,
-    /** The terminal this was opened beside (an SSH tab's SFTP), for "cd here". */
-    readonly terminal?: View & { cdTo?(path: string): void },
+    /** The terminal this was opened beside (an SSH tab's SFTP), for "cd here";
+     * or the one opened from its "SSH 터미널" button. */
+    public terminal?: View & { cdTo?(path: string): void },
+    /** Opens an SSH terminal to this server beside this view and links it (main's). */
+    private openShell?: (s: Session, files: FilesView) => void,
   ) {
     routeProgress();
     const p = PROTOCOLS[session.protocol];
@@ -1916,10 +1970,15 @@ export class FilesView implements View, EditorHost {
       { class: "view files-view" },
       `<div class="view-bar">
          <span class="proto-chip" style="--proto:${p.color}">${icon(p.icon, 14)}${p.label}</span>
-         <span class="view-endpoint" data-i18n-skip>${esc(endpoint(session))}</span>
+         ${viewEndpointHtml(endpointParts(session))}
          <span class="view-state" data-state></span>
          <div class="editing" hidden></div>
          <div class="view-actions">
+           ${
+             session.protocol === "sftp" && !terminal && openShell
+               ? `<button class="tool" data-act="shell" title="같은 서버·계정으로 SSH 터미널을 옆에 엽니다. 열면 원격 폴더를 오른쪽 클릭해 터미널을 그 폴더로 이동(cd)할 수 있습니다">${icon("SquareTerminal", 15)}<span class="minor">SSH 터미널</span></button>`
+               : ""
+           }
            <button class="tool" data-act="reconnect" title="다시 연결">${icon("RotateCw", 15)}<span class="minor">다시 연결</span></button>
          </div>
        </div>
@@ -1973,6 +2032,12 @@ export class FilesView implements View, EditorHost {
     this.notes = notesButton(session.id, (s) => this.ws.editHandler?.(s));
     this.el.querySelector(".view-actions")!.prepend(this.notes.el);
     this.el.querySelector('[data-act="reconnect"]')!.addEventListener("click", () => this.reconnect());
+    // Its terminal shown again while its tab is open; another one opened after it closed.
+    this.el.querySelector('[data-act="shell"]')?.addEventListener("click", () => {
+      const open = this.terminal && this.ws.tabs.some((t) => t.view === this.terminal);
+      if (open) this.ws.focusView(this.terminal!);
+      else this.openShell?.(this.session, this);
+    });
     this.el.querySelector(".transfers-toggle")!.addEventListener("click", () => this.showTransfers(this.el.querySelector(".transfers")!.classList.contains("collapsed")));
     this.el.querySelector("[data-clear]")!.addEventListener("click", () => {
       this.queue = this.queue.filter((j) => {
@@ -2296,12 +2361,13 @@ export class FilesView implements View, EditorHost {
   }
 
   status(): StatusInfo {
+    // Queued and running together: those not finished yet.
     const running = this.active;
     return {
       protocol: this.session.protocol,
       endpoint: endpoint(this.session),
       state: this.state,
-      detail: running ? `전송 대기 ${running}건` : userText(this.remotePane.path),
+      detail: running ? `남은 전송 ${running}건` : userText(this.remotePane.path),
       detailTip: running ? "아직 끝나지 않은 전송" : "원격 서버에서 보고 있는 폴더",
     };
   }
@@ -2337,6 +2403,7 @@ export class FilesView implements View, EditorHost {
   }
 
   private async connect(extra: ConnectExtra) {
+    this.gaveUp = false;
     this.setState("connecting");
     this.showOverlay("connecting");
     const rid = this.remoteId;
@@ -2408,7 +2475,7 @@ export class FilesView implements View, EditorHost {
         confirm: "연결",
         extra: `${key ? `<p class="muted small"><code data-i18n-skip>${esc(key)}</code></p>` : ""}<label class="check"><input type="checkbox" name="save" /> 자격 증명 보관함의 이 키에 암호 저장</label>`,
       });
-      if (!res) return this.fail("키 암호 입력을 취소했습니다.");
+      if (!res) return this.giveUp("키 암호 입력을 취소했습니다.");
       if (res.form.querySelector<HTMLInputElement>("input[name=save]")!.checked) this.pendingPassphrase = res.value;
       return this.connect({ ...extra, password: res.value });
     }
@@ -2428,7 +2495,7 @@ export class FilesView implements View, EditorHost {
           인터넷 서버라면 중간자 공격일 수 있습니다. 신뢰하면 이 지문의 인증서만 다음 접속에서 자동으로 허용합니다.`,
         confirm: "이 인증서를 신뢰하고 연결",
       });
-      if (!ok) return this.fail("인증서를 신뢰하지 않아 연결을 취소했습니다.");
+      if (!ok) return this.giveUp("인증서를 신뢰하지 않아 연결을 취소했습니다.");
       // Pin this one certificate: only a certificate with exactly this
       // fingerprint is accepted later, so a man-in-the-middle certificate is
       // rejected and prompts again. Fall back to the one-connection override
@@ -2449,7 +2516,7 @@ export class FilesView implements View, EditorHost {
       });
       // Only a key with exactly this fingerprint will be trusted on reconnect.
       if (ok) return this.connect({ ...extra, trustedFingerprint: fp });
-      return this.fail("호스트 키를 신뢰하지 않아 연결을 취소했습니다.");
+      return this.giveUp("호스트 키를 신뢰하지 않아 연결을 취소했습니다.");
     }
     if (msg.startsWith("HOSTKEY_MISMATCH::")) {
       const fp = msg.slice("HOSTKEY_MISMATCH::".length);
@@ -2498,7 +2565,7 @@ export class FilesView implements View, EditorHost {
             return !pw.value && document.activeElement !== pw ? pw : null;
           },
         });
-        if (!res) return this.fail("로그인 정보 입력을 취소했습니다.");
+        if (!res) return this.giveUp("로그인 정보 입력을 취소했습니다.");
         this.session.username = res.value.trim();
         this.typedUser = this.session.username;
         password = res.form.querySelector<HTMLInputElement>("input[name=pw]")!.value;
@@ -2513,7 +2580,7 @@ export class FilesView implements View, EditorHost {
           confirm: "연결",
           extra: saveRow,
         });
-        if (!res) return this.fail("비밀번호 입력을 취소했습니다.");
+        if (!res) return this.giveUp("비밀번호 입력을 취소했습니다.");
         password = res.value;
         const save = res.form.querySelector<HTMLInputElement>("input[name=save]")!.checked;
         this.pendingCredential = save ? password : null;
@@ -2565,13 +2632,29 @@ export class FilesView implements View, EditorHost {
     this.showOverlay("error", msg);
   }
 
-  private showOverlay(kind: "connecting" | "error", msg = "") {
+  /** The user gave the attempt up: closed, said as what was cancelled (not
+   * "연결하지 못했습니다"), and not a failure in its history. */
+  private giveUp(msg: string) {
+    this.gaveUp = true;
+    this.setState("closed");
+    this.showOverlay("cancelled", msg);
+  }
+
+  historyEnd(): "closed" | null {
+    return this.gaveUp ? "closed" : null;
+  }
+
+  private showOverlay(kind: "connecting" | "error" | "cancelled", msg = "") {
     this.overlay.hidden = false;
     if (kind === "connecting") {
       this.overlay.innerHTML = `<div class="overlay-card"><div class="spinner"></div><h3 data-i18n-skip>${esc(endpoint(this.session))}</h3><p>서버에 연결하는 중...</p></div>`;
       return;
     }
-    this.overlay.innerHTML = `<div class="overlay-card">${icon("WifiOff", 26)}<h3>연결하지 못했습니다</h3><p>${esc(msg)}</p>
+    this.overlay.innerHTML =
+      kind === "cancelled"
+        ? `<div class="overlay-card">${icon("Unlink", 26)}<h3>${esc(msg)}</h3>
+      <div class="row"><button class="btn btn-primary" data-o="re">${icon("RotateCw", 15)}다시 연결</button></div></div>`
+        : `<div class="overlay-card">${icon("WifiOff", 26)}<h3>연결하지 못했습니다</h3><p>${esc(msg)}</p>
       <div class="row"><button class="btn btn-primary" data-o="re">${icon("RotateCw", 15)}다시 시도</button></div></div>`;
     this.overlay.querySelector('[data-o="re"]')!.addEventListener("click", () => this.connect({}));
   }
@@ -2973,7 +3056,8 @@ export class FilesView implements View, EditorHost {
           ? [`진행 없음 ${timeLeft(stalledFor(j) / 1000, 1)}`]
           : [...(j.rate ? [`${formatBytes(Math.round(j.rate))}/s`] : []), ...(j.rate && j.total > j.done ? [`남은 시간 ${timeLeft(j.total - j.done, j.rate)}`] : [])]),
       ].join(" · "),
-      done: (j.isDir ? `완료 · 파일 ${j.filesDone}개` : "완료") + doneTook(j) + (j.skipped ? ` · 안전하지 않은 이름·링크 ${j.skipped}개 건너뜀` : ""),
+      // A file's size too: what arrived, read without opening it.
+      done: (j.isDir ? `완료 · 파일 ${j.filesDone}개` : j.total || j.done ? `완료 · ${formatBytes(j.total || j.done)}` : "완료") + doneTook(j) + (j.skipped ? ` · 안전하지 않은 이름·링크 ${j.skipped}개 건너뜀` : ""),
       error: j.error ?? "실패",
       cancelled: "취소됨",
     };
@@ -2982,7 +3066,7 @@ export class FilesView implements View, EditorHost {
       j.el.dataset.job = j.id;
       j.el.className = `job job-${j.status}`;
       j.el.innerHTML = `${icon(j.direction === "download" ? "Download" : "Upload", 15)}
-        <div class="job-main"><div class="job-name"><span data-i18n-skip>${esc(j.name)}</span>${j.isDir ? " (폴더)" : ""}</div>
+        <div class="job-main"><div class="job-name"><span data-i18n-skip title="${esc(`${j.src} → ${j.dest}`)}">${esc(j.name)}</span>${j.isDir ? " (폴더)" : ""}</div>
           <div class="job-bar"><i></i></div>
           <div class="job-status"></div></div>
         ${j.status === "running" || j.status === "queued" ? `<button class="tool" data-cancel title="취소">${icon("X", 14)}</button>` : ""}

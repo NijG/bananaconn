@@ -45,15 +45,16 @@ import { matchLines, type LineMatch, type OutputLine } from "../lineFilter";
 import { clockText, LineTimes } from "../lineTimes";
 import { splitTable, type CellLine, codeBlock } from "../tableCopy";
 import { notesButton } from "../sessionNotes";
-import { editSessionButton } from "./editAfterFail";
+import { checkConnectionButton, editSessionButton } from "./editAfterFail";
 import { savedSessionItems } from "../nettools";
 import { openSyslog, SEVERITY, syslogSender } from "../syslog";
 import { icon } from "../icons";
-import { DRAG_FROM_THIS_APP, endpoint, keepaliveOf, PROTOCOLS, REMOTE_PATHS_DRAG, serialSettings, type Protocol, type Session } from "../model";
+import { DRAG_FROM_THIS_APP, endpoint, endpointParts, keepaliveOf, PROTOCOLS, REMOTE_PATHS_DRAG, serialSettings, type Protocol, type Session } from "../model";
 import { fileSessionFor, fileTransferBlockedReason } from "../transfer";
 import { addMacro, askSnippetValues, asksValues, saveSelectionAsSnippet, snippetMenu } from "../snippets";
 import { findCommandRisk, findRisks, findTypedRisk, UNREADABLE_MACRO, type RiskHit } from "../riskRules";
 import { patchSession, state, subscribe, takeSavedSession, updateSettings, type Snippet, type TriggerRule } from "../store";
+import { settingLink } from "../settingsPages";
 import { termTheme } from "../themes";
 import { KeywordHighlighter } from "../highlight";
 import { CmdAssist } from "../cmdAssist";
@@ -64,7 +65,7 @@ import type { AiHost, AiPanel } from "../ai/panel";
 const aiModule = () => import("../ai/panel");
 import { hasRemoteCommands, PROMPT_END, setRemoteCommands } from "../cmdLine";
 import { deviceCommands, deviceTitle, type DeviceInfo } from "../deviceCommands";
-import { backendLogOptions, logConfig, logTokens, previewPath, type LogConfig } from "../logOptions";
+import { backendLogOptions, logConfig, logTokens, previewLogPath, type LogConfig } from "../logOptions";
 import { GatewayLink } from "../tunnels";
 import { forgetHostKey } from "../hostKeys";
 import { afterExit, asksAtEnd, asksLogin, loginFailure, loginThrough, plainLines, SECRET_WORD, unusableKey, USER_WORD } from "../sshLogin";
@@ -81,7 +82,7 @@ import { priText } from "../syslogPri";
 import { localEcho } from "../localEcho";
 import { askGrep, GREP_PUT } from "../grepPrompt";
 import { grepUnsupported } from "../grepCommand";
-import { actionFor, appTakesInTerminal, keyHint, SNIPPET_PREFIX, withKey } from "../keymap";
+import { ACTIONS, actionFor, appTakesInTerminal, keyHint, SNIPPET_PREFIX, withKey } from "../keymap";
 
 /** Editing keys in recorded macros, as private-use marks U+E100.. in this
  * order; each tab turns them into its own key mode's bytes. */
@@ -100,8 +101,8 @@ function hasBytes(hay: Uint8Array, needle: Uint8Array): boolean {
   return false;
 }
 
-import { beep, canOsNotify, confirmDialog, contextMenu, ensureNotifyPermission, errorText, esc, h, isScreenLocked, modal, osNotify, promptDialog, requestAttention, sheetCell, timestamp, toast, setPressed, type MenuItem } from "../ui";
-import { STATE_TEXT, type BroadcastInput, type EditKey, type InputKind, type MonitorInfo, type StatusInfo, type Tab, type View, type ViewState, type Workspace } from "../workspace";
+import { beep, canOsNotify, confirmDialog, contextMenu, ensureNotifyPermission, errorText, esc, h, pathHtml, isScreenLocked, modal, osNotify, promptDialog, requestAttention, sheetCell, timestamp, toast, setPressed, type MenuItem, viewEndpointHtml } from "../ui";
+import { sheetTime, STATE_TEXT, type BroadcastInput, type EditKey, type InputKind, type MonitorInfo, type StatusInfo, type Tab, type View, type ViewState, type Workspace } from "../workspace";
 
 /** An output line that asks for a login or a secret ("Password:", "Username:",
  * "Enter passphrase", "암호:", a one-time code): trigger rules never auto-answer
@@ -522,15 +523,31 @@ function showTopProcesses(id: string, title: string) {
     icon: "Activity",
     width: 900,
     body: `<div class="top-view"></div>`,
-    footer: `<button class="btn" data-refresh>${icon("RefreshCw", 14)}새로 고침</button><button class="btn btn-primary" data-close>닫기</button>`,
+    footer: `<button class="btn" data-refresh>${icon("RefreshCw", 14)}새로 고침</button><button class="btn" data-copy disabled>${icon("Copy", 14)}복사</button><button class="btn btn-primary" data-close>닫기</button>`,
   });
   const view = m.root.querySelector<HTMLElement>(".top-view")!;
+  const copy = m.root.querySelector<HTMLButtonElement>("[data-copy]")!;
+  /** What was read and when: a snapshot of a moment, said as one (a report
+   * or a ticket takes it as text, the time on top). */
+  let shown: { at: number; sections: { title: string; lines: string[] }[] } | null = null;
+  copy.addEventListener("click", () => {
+    if (!shown) return;
+    // The name as written (its isolating marks dropped), the rest in the screen language.
+    const head = `${tr(`${userText(title)} · 상위 프로세스`).replace(/[\u2068\u2069]/g, "")} · ${sheetTime(shown.at)}`;
+    void writeClipboard([head, ...shown.sections.map((x) => `[${tr(x.title)}]\n${x.lines.join("\n")}`)].join("\n\n"));
+    toast("결과를 복사했습니다", "success", 1500);
+  });
   const header = (line: string) => /^\s*PID\b/.test(line) || /^Filesystem\b/.test(line) || line.startsWith("CPU utilization");
   const load = async () => {
     view.innerHTML = `<p class="muted">서버에서 읽는 중…</p>`;
+    shown = null;
+    copy.disabled = true;
     try {
       const sections = await api.monitorTop(id);
-      view.innerHTML = sections
+      const at = Date.now();
+      shown = { at, sections };
+      copy.disabled = !sections.length;
+      view.innerHTML = `<p class="muted small">${esc(`${clockText(at, at)}에 서버에서 읽음`)}</p>` + sections
         .map((s) => {
           // File systems (df, bdf): one nearly full is marked, by the first "NN%"
           // on its line (Use%, %Used): the line this window is opened for.
@@ -555,6 +572,10 @@ const allViews = new Set<TerminalView>();
 /** The "Ctrl+click opens a link" hint is shown once per app run. */
 let linkHintShown = false;
 subscribe("settings", () => allViews.forEach((v) => v.applySettings()));
+
+/** Terminal commands the command palette leaves out: their keys and the
+ * right-click menu are where everyone looks for them. */
+const NOT_IN_PALETTE = new Set(["term.copy", "term.copySelection", "term.paste", "term.selectAll"]);
 
 /** Terminal shortcut -> the toolbar button it presses. */
 const TOOLBAR_KEYS: Record<string, string> = {
@@ -662,7 +683,7 @@ export class TerminalView implements View {
   private loggedIn = false;
   private loggedInAt = 0;
   /** How the last connection ended (exited), for its history: null until it does. */
-  private endedAs: "failed" | "error" | "closed" | null = null;
+  private endedAs: "failed" | "error" | "closed" | "reconnect" | null = null;
   private keyWarned = false;
   private endBytes = new Uint8Array(0);
   /** "Notify when the task finishes" is on for this tab, with its silence timer
@@ -703,7 +724,7 @@ export class TerminalView implements View {
       { class: "view term-view" },
       `<div class="view-bar">
          <span class="proto-chip" style="--proto:${p.color}">${icon(p.icon, 14)}${p.label}</span>
-         <span class="view-endpoint" data-i18n-skip>${esc(endpoint(session))}</span>
+         ${viewEndpointHtml(endpointParts(session))}
          <span class="view-state" data-state></span>
          <div class="view-actions">
            <button class="tool" data-act="find" title="${esc(withKey("터미널에서 찾기", "term.find"))}">${icon("Search", 15)}<span class="minor">검색</span></button>
@@ -739,8 +760,8 @@ export class TerminalView implements View {
          <button class="tool find-case" data-find="case" title="대소문자 구분" aria-pressed="false">Aa</button>
          <button class="tool find-regex" data-find="regex" title="정규식" aria-pressed="false">.*</button>
          <button class="tool" data-find="list" title="일치하는 줄 모두 보기 (Alt+Enter)">${icon("ListFilter", 14)}</button>
-         <button class="tool" data-find="prev" title="이전">${icon("ArrowUp", 14)}</button>
-         <button class="tool" data-find="next" title="다음">${icon("ArrowUp", 14, "flip")}</button>
+         <button class="tool" data-find="prev" title="이전 결과 (Shift+Enter)">${icon("ArrowUp", 14)}</button>
+         <button class="tool" data-find="next" title="다음 결과 (Enter)">${icon("ArrowUp", 14, "flip")}</button>
          <button class="tool" data-find="close" title="닫기">${icon("X", 14)}</button>
        </div>
        <div class="term-host"></div>
@@ -1011,6 +1032,7 @@ export class TerminalView implements View {
     this.term.onSelectionChange(() => {
       if (state.settings.copyOnSelect && this.term.hasSelection()) writeClipboard(this.term.getSelection());
     });
+    this.watchBottom();
     this.term.attachCustomKeyEventHandler((e) => this.handleKey(e));
     this.el.addEventListener("keydown", () => this.timerSeen(), true);
     this.el.addEventListener("mousedown", () => this.timerSeen(), true);
@@ -1075,7 +1097,16 @@ export class TerminalView implements View {
       contextMenu(e.clientX, e.clientY, [
         { label: "복사", icon: "Copy", hint: keyHint("term.copy"), disabled: !this.term.hasSelection(), action: run(() => writeClipboard(this.term.getSelection())) },
         { label: "붙여넣기", icon: "ClipboardPaste", hint: keyHint("term.paste"), action: run(() => this.paste()) },
-        { label: "전체 선택", hint: keyHint("term.selectAll"), action: run(() => this.term.selectAll()) },
+        // Something copied earlier, pasted here (with the same checks as a paste).
+        {
+          label: "클립보드 히스토리에서 붙여넣기…",
+          icon: "ClipboardList",
+          action: () =>
+            void import("../clipHistory").then((m) =>
+              m.openClipboardHistory(this.state === "connected" ? { name: this.ws.nameOf(this), paste: (t) => this.pasteAsUser(t) } : undefined),
+            ),
+        },
+        { label: "전체 선택", icon: "SquareDashed", hint: keyHint("term.selectAll"), action: run(() => this.term.selectAll()) },
         { label: "선택 영역 비교", icon: "Columns2", hint: keyHint("term.compare"), disabled: !this.term.hasSelection(), action: () => this.compareSelection() },
         { label: "표로 복사 (엑셀용)", icon: "Table", hint: keyHint("term.copyTable"), disabled: !this.term.hasSelection(), action: run(() => this.copyTable()) },
         // For a ticket, a wiki or a chat: the selection in a Markdown code block.
@@ -1221,12 +1252,12 @@ export class TerminalView implements View {
       // the first thing to check when the console shows garbage.
       detail: line ? `${serialText(line)} · ${size}` : size,
       detailTip: line
-        ? `통신 속도·데이터 비트·패리티·정지 비트, 터미널 크기 ${this.term.cols}×${this.term.rows} · 누르면 세션 편집에서 바꿀 수 있습니다`
+        ? `통신 속도·데이터 비트·패리티·정지 비트, 터미널 크기 ${this.term.cols}×${this.term.rows} · 누르면 속도를 바로 바꿀 수 있습니다 (글자가 깨져 보이면 장비의 속도와 다를 때가 많습니다)`
         : `터미널 크기: 한 줄 ${this.term.cols}글자 × ${this.term.rows}줄`,
       detailEdit: !!line,
       logPath: this.logPath,
       monitor: this.monitor,
-      device: this.device ? `${deviceTitle(this.device)}${this.device.name ? ` · ${userText(this.device.name)}` : ""}` : undefined,
+      device: this.device ? { what: deviceTitle(this.device), ...(this.device.name ? { name: userText(this.device.name) } : {}) } : undefined,
     };
   }
 
@@ -1313,6 +1344,12 @@ export class TerminalView implements View {
     }
     // An unnamed tab is now called by the device's host name (title).
     if (this.autoNamed()) this.ws.changed();
+  }
+
+  /** Opened for an SFTP tab, its file browser: no second one opens at login
+   * (Settings' "SFTP with SSH"). */
+  markFilesBeside() {
+    this.filesOpened = true;
   }
 
   /** `cd` to `path` in this shell, from the SFTP pane opened beside it:
@@ -2713,6 +2750,22 @@ export class TerminalView implements View {
     const ms = this.lastOutputAt - run.start;
     if (ms >= 2000) this.showDuration(run.marker, ms);
     this.commandDone(run, ms);
+    // A long one (as the ⏱ mark) ended out of sight: its tab marked until
+    // looked at. Not a repeat's runs, which end again and again.
+    if (ms >= 2000 && !this.repeat && !this.isOnScreen()) {
+      const command = this.commandOf(run);
+      this.ws.markDone(this, command ? `명령이 끝났습니다: ${userText(command)} (${durationText(ms)})` : `명령이 끝났습니다 (${durationText(ms)})`);
+    }
+  }
+
+  /** The command entered at `run`'s line as typed (wrapped rows joined; at
+   * most 80 characters), or "" when the line does not start with the prompt
+   * (an answer to a question, keys typed into output: no command named then,
+   * rather than a piece of output). */
+  private commandOf(run: { marker: IMarker; prompt: string }): string {
+    const line = this.commandBook().text(run.marker.line);
+    const typed = line.startsWith(run.prompt) ? line.slice(run.prompt.length).trim() : "";
+    return typed.length > 80 ? `${typed.slice(0, 79)}…` : typed;
   }
 
   /** The running command's output met the device's pager ("--More--"). */
@@ -2756,12 +2809,7 @@ export class TerminalView implements View {
     this.notifySaw = false;
     // A repeat sends its command again and again: told once, when it stops (stopRepeat).
     if (this.repeat || (this.isOnScreen() && document.hasFocus())) return;
-    // The line as typed (wrapped rows joined); a line that does not start with
-    // the prompt was no command (an answer to a question, keys typed into
-    // output): no command named then, rather than a piece of output.
-    const line = this.commandBook().text(run.marker.line);
-    const typed = line.startsWith(run.prompt) ? line.slice(run.prompt.length).trim() : "";
-    const command = typed.length > 80 ? `${typed.slice(0, 79)}…` : typed;
+    const command = this.commandOf(run);
     const body = [this.ws.nameOf(this), command && `${command} (${durationText(ms)})`].filter(Boolean).join("\n");
     osNotify(tr("작업 완료"), body, () => this.ws.focusView(this));
   }
@@ -2790,6 +2838,41 @@ export class TerminalView implements View {
       el.classList.add("cmd-duration");
       // Centred in the row: the line as high as the row xterm sized it to.
       el.style.lineHeight = el.style.height;
+    });
+  }
+
+  /** While the view is scrolled back from the live end of the output (the
+   * normal screen; vi and less have none), a button back to it, which says
+   * "새 출력 보기" once output arrived meanwhile: xterm keeps the place being
+   * read, so new lines would otherwise go unseen. Checked on each scroll and
+   * once per parsed frame (two numbers compared); the button is touched only
+   * when what it shows changes. */
+  private watchBottom() {
+    const btn = h("button", { class: "to-bottom", type: "button", title: "출력의 끝(지금 나오는 곳)으로 갑니다" });
+    btn.hidden = true;
+    this.host.append(btn);
+    let away = false;
+    let fresh = false;
+    const show = (a: boolean, f: boolean) => {
+      if (a === away && f === fresh) return;
+      away = a;
+      fresh = a && f;
+      btn.hidden = !away;
+      btn.classList.toggle("fresh", fresh);
+      btn.innerHTML = `${icon("ArrowDown", 14)}<span>${fresh ? "새 출력 보기" : "맨 아래로"}</span>`;
+    };
+    const scrolledBack = () => {
+      const b = this.term.buffer.active;
+      return b.viewportY < b.baseY;
+    };
+    this.term.onScroll(() => show(scrolledBack(), fresh));
+    this.term.onWriteParsed(() => {
+      if (scrolledBack()) show(true, true);
+      else if (away) show(false, false);
+    });
+    btn.addEventListener("click", () => {
+      this.term.scrollToBottom();
+      this.term.focus();
     });
   }
 
@@ -3478,6 +3561,8 @@ export class TerminalView implements View {
         compression: !!this.session.options.compression,
         agentForward: !!this.session.options.agentForward,
         termType: p === "serial" ? "" : String(this.session.options.termType ?? ""),
+        // ssh.exe hands over text already decoded: Telnet and serial only.
+        charset: p === "ssh" ? "" : String(this.session.options.charset ?? ""),
         rows: this.term.rows,
         cols: this.term.cols,
         serial: p === "serial" ? { ...(this.serialLine = serialSettings(this.session.options)), io: state.settings.serialIo } : null,
@@ -3514,7 +3599,16 @@ export class TerminalView implements View {
       // A COM port that is not plugged in (yet): connect when it appears.
       if (/찾을 수 없습니다/.test(errorText(err)) && this.waitForPort(errorText(err))) return;
       this.showOverlay("연결하지 못했습니다", errorText(err));
+      this.offerReachCheck();
     }
+  }
+
+  /** "연결 확인" on the card of an SSH/Telnet connection that never got
+   * through, before "닫기" (a serial port has no address to check). */
+  private offerReachCheck() {
+    const p = this.session.protocol;
+    if (p !== "ssh" && p !== "telnet") return;
+    this.overlay.querySelector('[data-o="hide"]')?.before(checkConnectionButton(this.session));
   }
 
   async reconnect(userInitiated = true) {
@@ -4787,7 +4881,7 @@ export class TerminalView implements View {
     const timeCell = (t: number | null) => (timed ? `<span class="tm">${t === null ? "" : clockText(t, now)}</span>` : "");
     const rows = (g: (typeof groups)[number], gi: number) =>
       g.res.matches
-        .map((x, i) => `<button type="button" class="match-row" data-g="${gi}" data-i="${i}" data-i18n-skip><span class="ln">${x.row + 1}</span>${timeCell(times[gi][i])}<span class="tx">${marked(x) || " "}</span></button>`)
+        .map((x, i) => `<button type="button" class="match-row" data-g="${gi}" data-i="${i}" tabindex="${gi || i ? -1 : 0}" data-i18n-skip><span class="ln">${x.row + 1}</span>${timeCell(times[gi][i])}<span class="tx">${marked(x) || " "}</span></button>`)
         .join("");
     // The tab names are the user's own (never translated); the counts are not.
     const list = groups
@@ -4798,12 +4892,48 @@ export class TerminalView implements View {
       title: everywhere ? "모든 터미널 탭에서 일치하는 줄" : "일치하는 줄",
       icon: "ListFilter",
       width: 860,
-      body: `<p class="muted small"><span>${total}개 줄</span>${everywhere ? ` · <span>${groups.length}개 탭</span>` : ""}${more ? ` · <span>처음 ${LIMIT}줄만 보여 줍니다</span>` : ""}</p>
+      // What was looked for (the user's own words, never translated) and that
+      // a line is a way to it: a row reads as text, not as a button.
+      body: `<p class="muted small"><b class="mono match-query" data-i18n-skip>${esc(query)}</b> · <span>${total}개 줄</span>${everywhere ? ` · <span>${groups.length}개 탭</span>` : ""}${more ? ` · <span>처음 ${LIMIT}줄만 보여 줍니다</span>` : ""} · <span>줄을 누르면 터미널의 그 줄로 갑니다</span></p>
         <div class="match-list mono">${list}</div>`,
       footer: `<button class="btn" data-close>닫기</button>${others ? `<button class="btn" data-everywhere>${icon("Search", 14)}모든 터미널 탭에서</button>` : ""}${timed ? `<button class="btn" data-copy-times>${icon("Clock", 14)}시각과 함께 복사</button>` : ""}<button class="btn" data-copy>${icon("Copy", 14)}모두 복사</button>`,
       onClose: () => groups.forEach((g) => g.res.dispose()),
     });
-    m.root.querySelector(".match-list")!.addEventListener("click", (e) => {
+    const listEl = m.root.querySelector<HTMLElement>(".match-list")!;
+    // One tab stop for the list (a line at a time, not thousands of Tabs):
+    // the arrows, Page Up/Down, Home and End move between lines, Enter or
+    // Space goes to the line (the button's own click).
+    listEl.addEventListener("keydown", (e) => {
+      const row = (e.target as HTMLElement).closest<HTMLElement>(".match-row");
+      if (!row) return;
+      const step = (from: Element | null, back: boolean) => {
+        let el = from;
+        do el = back ? el?.previousElementSibling ?? null : el?.nextElementSibling ?? null;
+        while (el && !el.matches(".match-row"));
+        return el as HTMLElement | null;
+      };
+      const page = (back: boolean) => {
+        let at: HTMLElement = row;
+        for (let k = 0; k < 10; k++) at = step(at, back) ?? at;
+        return at;
+      };
+      const rowsOf = () => listEl.querySelectorAll<HTMLElement>(".match-row");
+      const next =
+        e.key === "ArrowDown" ? step(row, false)
+        : e.key === "ArrowUp" ? step(row, true)
+        : e.key === "PageDown" ? page(false)
+        : e.key === "PageUp" ? page(true)
+        : e.key === "Home" ? rowsOf()[0]
+        : e.key === "End" ? [...rowsOf()].at(-1)
+        : undefined;
+      if (next === undefined) return;
+      e.preventDefault();
+      if (!next || next === row) return;
+      row.tabIndex = -1;
+      next.tabIndex = 0;
+      next.focus();
+    });
+    listEl.addEventListener("click", (e) => {
       const el = (e.target as HTMLElement).closest<HTMLElement>("[data-i]");
       if (!el) return;
       const g = groups[Number(el.dataset.g)];
@@ -4819,6 +4949,7 @@ export class TerminalView implements View {
       if (line < 0) return void toast("그 줄은 스크롤 기록에서 이미 사라졌습니다", "info");
       this.ws.focusView(g.view);
       g.view.revealLine(line);
+      if (g.view === this) this.findFrom(line);
     });
     m.root.querySelector("[data-everywhere]")?.addEventListener("click", () => {
       m.close();
@@ -4837,6 +4968,18 @@ export class TerminalView implements View {
     };
     m.root.querySelector("[data-copy]")!.addEventListener("click", () => copy(false));
     m.root.querySelector("[data-copy-times]")?.addEventListener("click", () => copy(true));
+  }
+
+  /** After a line picked from the matching lines: the find bar, if still
+   * open on a query, goes on from that line's match ("3/12", and Enter to the
+   * one after it), not from where it was before the list. The search addon
+   * starts after the selection: the end of the line before. */
+  private findFrom(line: number) {
+    const input = this.findBar.querySelector("input")!;
+    if (this.findBar.hidden || !input.value) return;
+    if (line > 0) this.term.select(this.term.cols - 1, line - 1, 1);
+    else this.term.clearSelection();
+    input.dispatchEvent(new Event("input"));
   }
 
   /** Case and regex as the user had them before findInTerminal set its own. */
@@ -4888,7 +5031,7 @@ export class TerminalView implements View {
           ? []
           : savedSessionItems(ip, () => {})),
       { label: "이 주소로 새 세션 만들기…", icon: "Plus", hint: address, action: () => this.ws.newSessionHandler?.({ protocol, host: ip, ...(known ? { port } : {}) }) },
-      { label: "네트워크 도구", icon: "Activity", hint: "ping · 포트 · DNS", action: () => void import("../nettools").then((m) => m.openNetworkTools(ip)) },
+      { label: "네트워크 도구", icon: "Activity", hint: "ping · 경로 추적 · 포트 · DNS", action: () => void import("../nettools").then((m) => m.openNetworkTools(ip)) },
       // Watching it come back after a restart, at once.
       // IPv4 only, as the continuous ping's echo is.
       ...(ip.includes(":") ? [] : [{ label: "연속 ping으로 지켜보기", icon: "Activity", action: () => void import("../nettools").then((m) => m.openNetworkTools(ip, "ping", null, true, true)) }]),
@@ -5243,11 +5386,12 @@ export class TerminalView implements View {
   }
 
   /** How a connection that ended with `code` went, from what exited() reads
-   * below: given up on purpose ("다시 연결", closing), a login that never went
+   * below: closed on purpose to start over ("다시 연결"; closed with its tab,
+   * whose history the workspace ends first), a login that never went
    * through (only ssh.exe's own messages, a failed or unfinished login: the
    * attempt failed though output came), a drop, or an ordinary end. */
-  private endedHow(code: number): "failed" | "error" | "closed" {
-    if (this.closing) return "closed";
+  private endedHow(code: number): "failed" | "error" | "closed" | "reconnect" {
+    if (this.closing) return this.disposed ? "closed" : "reconnect";
     const p = this.session.protocol;
     if (p === "ssh" || p === "telnet") {
       const lines = plainLines(new TextDecoder().decode(this.endBytes));
@@ -5263,7 +5407,7 @@ export class TerminalView implements View {
     return "error";
   }
 
-  historyEnd(): "failed" | "error" | "closed" | null {
+  historyEnd(): "failed" | "error" | "closed" | "reconnect" | null {
     return this.endedAs;
   }
 
@@ -5291,8 +5435,10 @@ export class TerminalView implements View {
     if (next.verdict === "failed") return this.showLoginFailure(next.failure!);
     if (next.verdict === "unfinished")
       return this.showOverlay("로그인하지 못했습니다", "로그인을 마치기 전에 연결이 끝나 자동으로 다시 연결하지 않았습니다. 다시 연결하거나 탭을 닫을 수 있습니다.");
-    if (next.verdict === "unreached")
-      return this.showOverlay("연결하지 못했습니다", "로그인하기 전에 연결이 끝나 자동으로 다시 연결하지 않았습니다. 다시 연결하거나 탭을 닫을 수 있습니다.");
+    if (next.verdict === "unreached") {
+      this.showOverlay("연결하지 못했습니다", "로그인하기 전에 연결이 끝나 자동으로 다시 연결하지 않았습니다. 다시 연결하거나 탭을 닫을 수 있습니다.");
+      return this.offerReachCheck();
+    }
     if (next.verdict === "dropped" && this.scheduleAutoReconnect()) return;
     this.showOverlay("연결이 종료되었습니다", "다시 연결하거나 탭을 닫을 수 있습니다.");
   }
@@ -5592,22 +5738,19 @@ export class TerminalView implements View {
           // The whole path, the folder a name alone goes to included: where to
           // look for the file afterwards.
           const folder = await api.logsFolder().catch(() => "");
-          const full = (name: string) => {
-            const p = previewPath(name, this.session);
-            return folder && !/^([a-z]:[\\/]|[\\/]{2})/i.test(p) ? `${folder}\\${p}` : p;
-          };
+          const full = (name: string) => previewLogPath(name, this.session, folder);
           const asked = promptDialog({
             title: "로그 기록 시작",
             label: "로그 파일 이름",
             value: c.path,
             icon: "ScrollText",
             confirm: "기록 시작",
-            extra: `<p class="muted small log-preview">지금 시작하면: <b data-log-preview data-i18n-skip>${esc(full(c.path))}</b>${
+            extra: `<p class="muted small log-preview">지금 시작하면: <b data-log-preview data-i18n-skip>${pathHtml(full(c.path))}</b>${
               folder ? `<button type="button" class="btn btn-sm" data-open-logs>${icon("FolderOpen", 13)}폴더 열기</button>` : ""
             }</p>
                     ${logTokens()}`,
             onInput: (value, form) => {
-              form.querySelector("[data-log-preview]")!.textContent = full(value.trim() || c.path);
+              form.querySelector("[data-log-preview]")!.innerHTML = pathHtml(full(value.trim() || c.path));
             },
           });
           // The dialog is on screen once promptDialog returns.
@@ -5653,6 +5796,11 @@ export class TerminalView implements View {
     } catch (err) {
       toast(errorText(err), "error");
     }
+  }
+
+  pasteAsUser(text: string) {
+    this.term.focus();
+    void this.pasteFromUser(text);
   }
 
   private async paste() {
@@ -5736,7 +5884,11 @@ export class TerminalView implements View {
           <pre class="paste-preview" data-i18n-skip>${preview}${lines.length > 6 ? "\n…" : ""}</pre>
           ${how ? `<p class="muted small">${how}</p>` : ""}`,
         confirm: "보내기",
-        dontAsk: () => updateSettings({ confirmMultiPaste: false }),
+        // Said where it comes back, as closing a connected tab says.
+        dontAsk: () => {
+          updateSettings({ confirmMultiPaste: false });
+          toast("이제 여러 줄도 묻지 않고 바로 보냅니다. 설정에서 다시 켤 수 있습니다", "info", 8000, settingLink("confirmMultiPaste"));
+        },
       });
       if (this.disposed) return; // the tab may have been closed while the dialog was up
       this.term.focus();
@@ -5855,99 +6007,121 @@ export class TerminalView implements View {
         return false;
       }
     }
-    switch (act) {
-      case "term.copy":
-        if (this.term.hasSelection()) writeClipboard(this.term.getSelection());
-        return false;
-      // Copies when there is a selection; otherwise the key goes to the remote (Ctrl+C is ^C).
-      case "term.copySelection":
-        if (!this.term.hasSelection()) break;
-        writeClipboard(this.term.getSelection());
-        this.term.clearSelection();
-        return false;
-      case "term.paste":
-        e.preventDefault(); // otherwise WebView2 also fires a native paste into xterm
-        this.paste();
-        return false;
-      case "term.find":
-        this.toggleFind(true);
-        return false;
-      case "term.compare":
-        e.preventDefault();
-        this.compareSelection();
-        return false;
-      case "term.repeat":
-        e.preventDefault();
-        void this.toggleRepeat();
-        return false;
-      case "term.timer":
-        e.preventDefault();
-        void this.toggleTimer();
-        return false;
-      case "term.copyTable":
-        e.preventDefault();
-        this.copyTable();
-        return false;
-      case "term.copyOutput":
-        // In vi, less … the key is the program's (no command marks there).
-        if (this.term.buffer.active.type !== "normal") break;
-        e.preventDefault();
-        this.copyCommandOutput();
-        return false;
-      case "term.compareRuns":
-        if (this.term.buffer.active.type !== "normal") break;
-        e.preventDefault();
-        this.compareRuns();
-        return false;
-      case "term.saveOutput":
-        if (this.term.buffer.active.type !== "normal") break;
-        e.preventDefault();
-        void this.saveCommandOutput();
-        return false;
-      case "term.prevCommand":
-      case "term.nextCommand":
-        // In vi, tmux, mc … the key is the program's (no command marks there).
-        if (this.term.buffer.active.type !== "normal") break;
-        e.preventDefault();
-        this.jumpCommand(act === "term.prevCommand" ? -1 : 1);
-        return false;
-      case "term.selectAll":
-        this.term.selectAll();
-        return false;
-      // Without a typed command the key goes to the remote as usual (Ctrl+Space = NUL).
-      case "term.aiCommand":
-        e.preventDefault();
-        void this.aiCommand();
-        return false;
-      case "term.aiExplain":
-        e.preventDefault();
-        void this.aiExplain();
-        return false;
-      case "term.aiChat":
-        e.preventDefault();
-        void this.toggleAiPanel();
-        return false;
-      case "term.complete":
-        if (!this.assist.openList()) break;
-        e.preventDefault();
-        return false;
-      case "term.zoomReset":
-        this.zoomReset();
-        return false;
-      default: {
-        // The rest do what their toolbar button does (hidden buttons do not apply here).
-        const button = act && TOOLBAR_KEYS[act];
-        const el = button ? this.el.querySelector<HTMLElement>(`.view-actions [data-act="${button}"]`) : null;
-        if (el && !el.hidden && !(el as HTMLButtonElement).disabled) {
-          e.preventDefault();
-          el.click();
-          return false;
-        }
-      }
-    }
+    if (act && this.runAction(act, e)) return false;
     // App-wide shortcuts (new tab, close tab, Ctrl+Tab …) go to the app, not the remote.
     if (appTakesInTerminal(e)) return false;
     return true;
+  }
+
+  /** Do a terminal command (keymap.ts), from its shortcut (`e`) or the command
+   * palette. False: it does not apply now (no selection, vi in front, its
+   * toolbar button hidden here); a key then goes on to the remote. */
+  runAction(act: string, e?: KeyboardEvent): boolean {
+    switch (act) {
+      case "term.copy":
+        if (this.term.hasSelection()) writeClipboard(this.term.getSelection());
+        return true;
+      // Copies when there is a selection; otherwise the key goes to the remote (Ctrl+C is ^C).
+      case "term.copySelection":
+        if (!this.term.hasSelection()) return false;
+        writeClipboard(this.term.getSelection());
+        this.term.clearSelection();
+        return true;
+      case "term.paste":
+        e?.preventDefault(); // otherwise WebView2 also fires a native paste into xterm
+        this.paste();
+        return true;
+      case "term.find":
+        this.toggleFind(true);
+        return true;
+      case "term.compare":
+        e?.preventDefault();
+        this.compareSelection();
+        return true;
+      case "term.repeat":
+        e?.preventDefault();
+        void this.toggleRepeat();
+        return true;
+      case "term.timer":
+        e?.preventDefault();
+        void this.toggleTimer();
+        return true;
+      case "term.copyTable":
+        e?.preventDefault();
+        this.copyTable();
+        return true;
+      case "term.copyOutput":
+        // In vi, less … the key is the program's (no command marks there).
+        if (this.term.buffer.active.type !== "normal") return false;
+        e?.preventDefault();
+        this.copyCommandOutput();
+        return true;
+      case "term.compareRuns":
+        if (this.term.buffer.active.type !== "normal") return false;
+        e?.preventDefault();
+        this.compareRuns();
+        return true;
+      case "term.saveOutput":
+        if (this.term.buffer.active.type !== "normal") return false;
+        e?.preventDefault();
+        void this.saveCommandOutput();
+        return true;
+      case "term.prevCommand":
+      case "term.nextCommand":
+        // In vi, tmux, mc … the key is the program's (no command marks there).
+        if (this.term.buffer.active.type !== "normal") return false;
+        e?.preventDefault();
+        this.jumpCommand(act === "term.prevCommand" ? -1 : 1);
+        return true;
+      case "term.selectAll":
+        this.term.selectAll();
+        return true;
+      // Without a typed command the key goes to the remote as usual (Ctrl+Space = NUL).
+      case "term.aiCommand":
+        e?.preventDefault();
+        void this.aiCommand();
+        return true;
+      case "term.aiExplain":
+        e?.preventDefault();
+        void this.aiExplain();
+        return true;
+      case "term.aiChat":
+        e?.preventDefault();
+        void this.toggleAiPanel();
+        return true;
+      case "term.complete":
+        if (!this.assist.openList()) return false;
+        e?.preventDefault();
+        return true;
+      case "term.zoomReset":
+        this.zoomReset();
+        return true;
+      default: {
+        // The rest do what their toolbar button does (hidden buttons do not apply here).
+        const button = TOOLBAR_KEYS[act];
+        const el = button ? this.el.querySelector<HTMLElement>(`.view-actions [data-act="${button}"]`) : null;
+        if (el && !el.hidden && !(el as HTMLButtonElement).disabled) {
+          e?.preventDefault();
+          el.click();
+          return true;
+        }
+        return false;
+      }
+    }
+  }
+
+  /** The terminal commands the command palette offers for this tab: those
+   * that apply here (a toolbar button hidden here, SFTP on Telnet, is left
+   * out). Copy, paste and select all are left to their keys and menu. */
+  paletteActions(): string[] {
+    return ACTIONS.filter((a) => a.scope === "terminal" && !a.id.startsWith(SNIPPET_PREFIX) && !NOT_IN_PALETTE.has(a.id))
+      .map((a) => a.id)
+      .filter((id) => {
+        const button = TOOLBAR_KEYS[id];
+        if (!button) return true;
+        const el = this.el.querySelector<HTMLButtonElement>(`.view-actions [data-act="${button}"]`);
+        return !!el && !el.hidden && !el.disabled;
+      });
   }
 
   private resizer = new ResizeObserver(() => this.layout());

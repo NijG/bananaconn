@@ -2,12 +2,12 @@
 
 import { icon } from "./icons";
 import { proxyFields, proxyOptions, proxyProblem } from "./proxy";
-import { BAUD_RATES, badForwardLine, defaultPort, jumpHostOk, newSession, normalizeFolder, normalizeJumpHost, parseTarget, PROTOCOL_ORDER, PROTOCOLS, unusableHost, serialSettings, type Protocol, type Session } from "./model";
+import { BAUD_RATES, badForwardLine, commandTarget, vncTarget, defaultPort, isProduction, jumpHop, jumpHostOk, newSession, normalizeFolder, normalizeJumpHost, parseTarget, PROTOCOL_ORDER, PROTOCOLS, schemeProtocol, unusableHost, serialSettings, type Protocol, type Session } from "./model";
 import { allFolders, state, upsertSession } from "./store";
 import { api } from "./api";
 import { confirmDiscard, errorText, esc, flagField, h, modal, toast } from "./ui";
 import { canBeGateway, confirmGatewayBreak, gatewayField, gatewayUsers } from "./tunnels";
-import { logFields, runnableLogName, wireLogBrowse } from "./logOptions";
+import { logFields, runnableLogName, wireLogFields } from "./logOptions";
 import { credentialCheck, openVault, protectKeyFile } from "./vault";
 import { checkReachable, recentSweepHosts } from "./nettools";
 import { syslogSenderList } from "./syslog";
@@ -31,6 +31,71 @@ function seenHostsList(): string {
   for (const ip of recentSweepHosts()) if (!saved.has(ip.toLowerCase()) && !seen.has(ip)) seen.set(ip, "IP 스캔");
   const options = [...seen].slice(0, 300).map(([ip, from]) => `<option value="${esc(ip)}" label="${esc(tr(from))}"></option>`);
   return `<datalist id="seen-hosts" data-i18n-skip>${options.join("")}</datalist>`;
+}
+
+/** The saved SSH sessions as a jump host is written ("user@host:port"),
+ * offered in the jump host box: a bastion already saved is picked, not typed
+ * again. Built once when the editor opens. */
+function jumpHostList(): string {
+  const seen = new Set<string>();
+  const options: string[] = [];
+  for (const s of state.sessions) {
+    if (s.protocol !== "ssh" || !s.host.trim()) continue;
+    const hop = jumpHop(s);
+    if (seen.has(hop)) continue;
+    seen.add(hop);
+    options.push(`<option value="${esc(hop)}" label="${esc(s.name || s.host)}"></option>`);
+    if (options.length >= 500) break;
+  }
+  return `<datalist id="jump-hosts" data-i18n-skip>${options.join("")}</datalist>`;
+}
+
+/** "운영 서버로 표시": the session shown in red wherever it is open (model.ts isProduction). */
+const productionCheck = (s: Session) =>
+  `<label class="check block span-2"><input type="checkbox" name="opt.production" ${isProduction(s) ? "checked" : ""}/>
+    <span><b>운영 서버로 표시</b><small>탭·화면 테두리·세션 목록·상태 표시줄에 빨간 표시를 붙여, 시험용 서버와 헷갈려 명령을 잘못 보내지 않게 합니다</small></span></label>`;
+
+/** A Telnet or serial host's character set (charset.rs Charset::parse); "" is UTF-8. */
+const CHARSETS: [string, string][] = [
+  ["", "UTF-8 (기본)"],
+  ["euc-kr", "EUC-KR (한국어 · CP949)"],
+  ["shift_jis", "Shift_JIS (일본어)"],
+  ["gbk", "GBK (중국어 간체)"],
+  ["big5", "Big5 (중국어 번체)"],
+];
+
+/** Under the port forwards box, what each line will do, as it is typed: the
+ * format's example (the placeholder) is gone once there is text, and a typo
+ * shows here with its line instead of only at saving (badForwardLine, which
+ * saving and connecting use, decides what is malformed). */
+function forwardPreview(text: string): string {
+  const out: string[] = [];
+  text.split(/\r?\n/).forEach((raw, i) => {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) return;
+    if (badForwardLine(line)) {
+      out.push(`<span class="fwd-bad">${icon("TriangleAlert", 12)}${esc(tr(`${i + 1}번째 줄: 형식이 올바르지 않습니다 (예: L 8080:localhost:80)`))}</span>`);
+      return;
+    }
+    const [, kind, rest] = /^([LRD])\s+(.*)$/i.exec(line)!;
+    const spec = rest.trim();
+    // [bind:]port[:host:hostport], an IPv6 address in brackets.
+    const m = /^(?:(\[[^\]]*\]|[^:\s]*):)?(\d+)(?::(\[[^\]]*\]|[^:\s]+):(\d+))?$/.exec(spec);
+    const listen = m ? (m[1] ? `${m[1]}:${m[2]}` : m[2]) : "";
+    const target = m?.[3] ? `${m[3]}:${m[4]}` : "";
+    const k = kind.toUpperCase();
+    const say =
+      k === "D" && m && !target
+        ? tr(`SOCKS 프록시: 내 PC ${userText(listen)}`)
+        : k === "L" && target
+          ? tr(`로컬: 내 PC ${userText(listen)} → 서버 쪽 ${userText(target)}`)
+          : k === "R" && target
+            ? tr(`원격: 서버 ${userText(listen)} → 내 PC 쪽 ${userText(target)}`)
+            : // Another form ssh takes (a socket path): as written.
+              `${k} ${userText(spec)}`;
+    out.push(`<span>${esc(say)}</span>`);
+  });
+  return out.join("");
 }
 
 function optionsFields(p: Protocol, o: Record<string, unknown>): string {
@@ -58,21 +123,33 @@ function optionsFields(p: Protocol, o: Record<string, unknown>): string {
       </select></label>
       <p class="muted small">서버가 모르는 종류면 vi 같은 전체 화면 프로그램이 한 줄씩 나옵니다. AIX 같은 서버에서는 xterm이나 vt100을 고르세요.</p>`;
   };
+  // The host's character set when it is not UTF-8 (an old UNIX server in
+  // EUC-KR). Telnet and serial: ssh.exe decodes SSH output itself.
+  const charset = () => {
+    const now = String(o.charset ?? "");
+    return `<label class="field"><span>문자 인코딩</span><select name="opt.charset">
+        ${CHARSETS.map(([v, l]) => `<option value="${v}" ${v === now ? "selected" : ""}>${l}</option>`).join("")}
+      </select></label>
+      <p class="muted small">한글 등이 깨져 보이면 서버가 쓰는 인코딩을 고르세요. 오래된 한국어 유닉스 서버는 대부분 EUC-KR입니다.</p>`;
+  };
   switch (p) {
     case "ssh":
       return `${keyModeField(o.keyMode, o.backspace)}<div class="grid-2">
           <label class="field"><span>점프 호스트 (선택)</span>
-            <input name="opt.jumpHost" value="${esc(o.jumpHost ?? "")}" placeholder="user@bastion:22" spellcheck="false"/></label>
+            <input name="opt.jumpHost" value="${esc(o.jumpHost ?? "")}" placeholder="user@bastion:22" spellcheck="false" autocomplete="off" list="jump-hosts"/>${jumpHostList()}
+            <small class="muted">이 서버에 바로 닿지 않을 때 먼저 거쳐 가는 SSH 서버입니다. 저장한 SSH 세션에서 고르거나 user@호스트:포트로 적고, 여러 개는 쉼표로 잇습니다.</small></label>
           <label class="field"><span>연결 유지 간격 (초)</span>
             <input name="opt.keepalive" type="number" min="0" max="3600" value="${esc(o.keepalive ?? 30)}" placeholder="30" title="비우거나 0이면 기본값 30초를 씁니다"/></label>
         </div>
         <label class="field"><span>포트 포워딩 (한 줄에 하나)</span>
-          <textarea name="opt.forwards" rows="3" spellcheck="false" placeholder="L 8080:localhost:80    로컬 8080 → 원격의 localhost:80&#10;R 9000:localhost:3000  원격 9000 → 내 PC의 3000&#10;D 1080                 SOCKS 프록시">${esc(o.forwards ?? "")}</textarea></label>
+          <textarea name="opt.forwards" rows="3" spellcheck="false" placeholder="L 8080:localhost:80    로컬 8080 → 원격의 localhost:80&#10;R 9000:localhost:3000  원격 9000 → 내 PC의 3000&#10;D 1080                 SOCKS 프록시">${esc(o.forwards ?? "")}</textarea>
+          <small class="fwd-preview" data-fwd-preview aria-live="polite">${forwardPreview(String(o.forwards ?? ""))}</small></label>
         <div class="check-grid">
           ${check("compression", "압축 사용 (느린 회선)", !!o.compression)}
           ${check("agentForward", "SSH 에이전트 전달", !!o.agentForward)}
         </div>
         ${termType()}
+        <p class="muted small">한글이 깨져 보이면 서버의 언어 설정을 UTF-8로 맞추세요(예: export LANG=ko_KR.UTF-8). 문자 인코딩 선택은 Telnet·시리얼 세션에 있습니다.</p>
         ${startup()}
         ${wol()}`;
     case "sftp":
@@ -134,6 +211,7 @@ function optionsFields(p: Protocol, o: Record<string, unknown>): string {
       return `${keyModeField(o.keyMode, o.backspace)}
         ${check("pacedPaste", "콘솔 서버 연결 (여러 줄을 장비가 받아들이는 대로 한 줄씩 보냄)", !!o.pacedPaste)}
         ${termType()}
+        ${charset()}
         ${startup()}
         ${wol()}
         ${gatewayField(o.gateway)}`;
@@ -153,6 +231,7 @@ function optionsFields(p: Protocol, o: Record<string, unknown>): string {
         </div>
         ${check("localEcho", "로컬 에코 (입력한 글자를 화면에도 표시 · 장비가 되돌려 보내지 않을 때)", !!o.localEcho)}
         ${keyModeField(o.keyMode ?? "network", o.backspace)}
+        ${charset()}
         ${startup()}
         <p class="muted small">Cisco 등 장비 콘솔의 일반 설정은 9600 · 8 · 없음 · 1 · 흐름 제어 없음입니다. 툴바의 Break 버튼으로 Break 신호를 보낼 수 있습니다.</p>`;
     }
@@ -270,7 +349,7 @@ export function editSession(
           <form class="form editor-form" autocomplete="off"></form>
         </div>`,
       footer: `<button class="btn" data-check title="이 PC에서 호스트의 포트에 바로 접속해 봅니다">${icon("Activity", 14)}연결 확인</button>
-               <span class="grow"></span>
+               <span class="grow check-result" data-check-result role="status" aria-live="polite"></span>
                <button class="btn" data-close>취소</button>
                <button class="btn" data-save>저장</button>
                <button class="btn btn-primary" data-connect>${icon("Play", 14)}저장 후 연결</button>`,
@@ -329,6 +408,7 @@ export function editSession(
           <label class="field span-2"><span>폴더</span>
             <input name="folder" value="${esc(s.folder)}" list="folder-list" placeholder="예: 운영/웹서버 (슬래시로 하위 폴더)" />
             <datalist id="folder-list">${allFolders().map((f) => `<option value="${esc(f)}">`).join("")}</datalist></label>
+          ${productionCheck(s)}
         </div>
         ${optsSection(info.label)}
         ${logSection(s)}
@@ -363,12 +443,13 @@ export function editSession(
           <label class="field span-2"><span>폴더</span>
             <input name="folder" value="${esc(s.folder)}" list="folder-list" placeholder="예: 운영/웹서버 (슬래시로 하위 폴더)" />
             <datalist id="folder-list">${allFolders().map((f) => `<option value="${esc(f)}">`).join("")}</datalist></label>
+          ${productionCheck(s)}
         </div>
         ${optsSection(info.label)}
         ${proxyFields(s)}
         ${logSection(s)}
         <label class="field"><span>메모</span><textarea name="notes" rows="2" placeholder="이 서버에 대한 메모">${esc(s.notes)}</textarea></label>`;
-      wireLogBrowse(form, logName);
+      wireLogFields(form, logName);
       form.querySelector<HTMLDetailsElement>(".proto-opts")?.addEventListener("toggle", (e) => (optsOpen = (e.currentTarget as HTMLDetailsElement).open));
       const custom =form.querySelector<HTMLSelectElement>("[name='opt.logCustom']");
       const syncLog = () => form.querySelector<HTMLElement>(".log-session")?.toggleAttribute("hidden", custom?.value !== "session");
@@ -626,29 +707,80 @@ export function editSession(
       }
       checkBtn.disabled = true;
       try {
-        await checkReachable(s);
+        // Beside the button, until the next check or a change of the address.
+        await checkReachable(s, (kind, text) => {
+          checkOut.dataset.kind = kind;
+          checkOut.textContent = text;
+          checkOut.title = text;
+        });
       } finally {
         checkBtn.disabled = false;
       }
     });
+    const checkOut = m.root.querySelector<HTMLElement>("[data-check-result]")!;
+    // An answer about another address or port is no answer.
+    form.addEventListener("input", (e) => {
+      const name = (e.target as HTMLInputElement).name;
+      if (name === "host" || name === "port" || name.startsWith("opt.proxy") || name === "opt.jumpHost") {
+        checkOut.textContent = "";
+        checkOut.removeAttribute("title");
+        delete checkOut.dataset.kind;
+      }
+    });
     // "root@10.0.0.1:2222" or "ssh://host:22/" pasted into Host: spread it over
-    // Host, Port and User (a filled User is kept), as Quick connect reads it.
-    // Delegated: render() redraws the fields when the protocol changes.
+    // Host, Port and User (a filled User is kept, said with a way to replace it), as Quick connect reads it,
+    // and so is a command ("ssh -p 2222 admin@host", "telnet host 2323",
+    // "host 2222"). Delegated: render() redraws the fields when the protocol changes.
     form.addEventListener("change", (e) => {
       const input = e.target as HTMLInputElement;
       if (input.name !== "host" || s.protocol === "serial") return;
-      const raw = input.value.trim();
+      // "host:1" for VNC: display 1, port 5901 (not port 1).
+      const vnc = s.protocol === "vnc" ? vncTarget(input.value) : null;
+      if (vnc) {
+        input.value = vnc.host;
+        const port = form.querySelector<HTMLInputElement>("[name=port]");
+        if (port) port.value = String(vnc.port);
+        if (vnc.display !== null) toast(`VNC 디스플레이 :${vnc.display} → 포트 ${vnc.port}`, "info");
+        return;
+      }
+      const command = commandTarget(input.value);
+      const raw = command?.text ?? input.value.trim();
       const t = parseTarget(raw);
       if (!t || (t.host === raw && !t.port && !t.username)) return;
+      if (command?.skipped.length) toast(`명령 중 세션에 넣지 않은 부분: ${command.skipped.join(", ")}`, "info", 8000);
       input.value = t.host;
+      // A scheme naming another protocol ("telnet://10.0.0.5" typed in an SSH
+      // session) picks it, its default port too, as quick connect does.
+      const named = schemeProtocol(raw);
+      if (named && named !== s.protocol) {
+        m.root.querySelector<HTMLElement>(`[data-proto="${named}"]`)?.click();
+        toast(`주소에 적힌 대로 ${PROTOCOLS[named].label} 프로토콜로 바꿨습니다`, "info");
+      }
       const port = form.querySelector<HTMLInputElement>("[name=port]");
       if (t.port && port) port.value = String(t.port);
       const user = form.querySelector<HTMLInputElement>("[name=username]");
       if (t.username && user && !user.value.trim()) user.value = t.username;
+      // A User already filled is kept, but not in silence: the address named
+      // another one ("root@" pasted over "admin"), one click puts it in.
+      else if (t.username && user && user.value.trim() !== t.username) {
+        const named = t.username;
+        toast(`사용자 이름 칸에 적힌 이름을 그대로 두었습니다: ${user.value.trim()} (주소: ${named})`, "info", 8000, {
+          label: "주소의 이름으로 바꾸기",
+          run: () => {
+            if (!user.isConnected) return;
+            user.value = named;
+            showDuplicate();
+          },
+        });
+      }
     });
     form.addEventListener("input", (e) => {
       const name = (e.target as HTMLInputElement).name;
       if (name === "host" || name === "port" || name === "username") showDuplicate();
+      if (name === "opt.forwards") {
+        const preview = form.querySelector<HTMLElement>("[data-fwd-preview]");
+        if (preview) preview.innerHTML = forwardPreview((e.target as HTMLTextAreaElement).value);
+      }
     });
     // After the change handler above has spread a pasted "user@host:port".
     form.addEventListener("change", () => showDuplicate());

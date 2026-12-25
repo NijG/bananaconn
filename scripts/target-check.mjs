@@ -5,7 +5,7 @@
 //
 // Needs Node.js 23.6 or later (it imports the TypeScript directly).
 
-import { formatTarget, hasScheme, parseTarget, schemeProtocol, sessionDefaultsFor } from "../src/model.ts";
+import { formatTarget, hasScheme, parseTarget, schemeProtocol, sessionDefaultsFor, vncTarget } from "../src/model.ts";
 
 let failed = 0;
 const check = (what, got, want) => {
@@ -66,6 +66,22 @@ check("path @ kept out", formatTarget(parseTarget("ftp://h:21/a@b")), "h:21");
 
 for (const [text, want] of [["https://h", true], ["sftp://h", true], ["10.0.0.1", false], ["COM3:115200", false], ["fe80::1", false]]) {
   check(`has scheme ${text}`, hasScheme(text), want);
+}
+
+// VNC display notation: "host:1" is port 5901, "host::5901" the port itself.
+for (const [text, want] of [
+  ["10.0.0.9:1", { host: "10.0.0.9", port: 5901, display: 1 }],
+  ["kvm01:0", { host: "kvm01", port: 5900, display: 0 }],
+  ["10.0.0.9::5905", { host: "10.0.0.9", port: 5905, display: null }],
+  ["[fe80::1]:2", { host: "fe80::1", port: 5902, display: 2 }],
+  ["10.0.0.9:5902", null],
+  ["vnc://10.0.0.9:1", null],
+  ["10.0.0.9", null],
+  ["fe80::1", null],
+  ["2001:db8::5", null],
+]) {
+  const t = vncTarget(text);
+  check(`vnc ${text}`, t && { host: t.host, port: t.port, display: t.display }, want);
 }
 
 console.log(failed ? `${failed} problem(s)` : "addresses read as expected");

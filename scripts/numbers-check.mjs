@@ -179,6 +179,7 @@ for (const [text, want] of [
   ["ssh, https, RDP", "22,443,3389"],
   ["ms-wbt-server", "3389"],
   ["winrm", "5985,5986"], // a name two ports share
+  ["https-alt, mssql", "8443,1433"], // the common name of a port whose registry name says little
   ["DNS 53", "53"], // the same port twice is once
   ["vnc,5900-5901", "5900,5901"],
   ["nosuchservice", null],

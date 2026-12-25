@@ -52,6 +52,10 @@ const SPOTS = [
   { name: "tr()", re: new RegExp(String.raw`\btr\(\s*` + Q + String.raw`\s*\)`, "g"), floor: 40 },
   { name: "textContent", re: new RegExp(String.raw`\.textContent\s*=\s*` + Q, "g"), floor: 1 },
   { name: "errors", re: new RegExp(String.raw`\bnew Error\(\s*` + Q, "g"), floor: 8 },
+  // A label with its shortcut after it (keymap.ts withKey: "이전 폴더로
+  // (Alt+Left)"): the page meets the whole, which needs its own "… ({0})"
+  // phrase; the label alone translating is not enough.
+  { name: "withKey", re: new RegExp(String.raw`\bwithKey\(\s*` + Q, "g"), floor: 5, as: (text) => `${text} (Ctrl+K)` },
   // Text between two tags in an HTML template ("<span>보내기</span>"), whole:
   // no ${…} in it, no quote or backtick (then it is not markup text). The DOM
   // translator takes each such text node alone. Not inside an element marked
@@ -72,11 +76,23 @@ const shown = (literal, html) => {
     .replace(/&amp;/g, "&");
 };
 
+// An opening tag marked data-i18n-skip whose own title, placeholder or
+// aria-label is Korean written in the source: the page translator passes over
+// the whole element, its attributes too, so that text stays Korean in every
+// language even with a translation in the dictionaries. The mark belongs on
+// an inner element that holds only the user's text. (A tag with a ">" inside
+// a ${…} is not read; such a tag is missed, never wrongly reported.)
+const SKIPPED_ATTR = /\b(?:title|placeholder|aria-label)="[^"$]*[가-힣]/;
+const hidden = [];
+
 let checked = 0;
 const found = new Map(SPOTS.map((s) => [s.name, 0]));
 const missing = [];
 for (const file of files) {
   const source = fs.readFileSync(file, "utf8");
+  for (const m of source.matchAll(/<[a-zA-Z][\w-]*\s[^<>]*>/g))
+    if (/\bdata-i18n-skip\b/.test(m[0]) && SKIPPED_ATTR.test(m[0]))
+      hidden.push(`${path.relative(root, file)}:${source.slice(0, m.index).split("\n").length}: ${m[0].slice(0, 100)}`);
   for (const spot of SPOTS)
     for (const m of source.matchAll(spot.re)) {
       if (spot.tag) {
@@ -88,7 +104,7 @@ for (const file of files) {
       if (!text) continue;
       checked++;
       found.set(spot.name, found.get(spot.name) + 1);
-      if (/[가-힣]/.test(tr(text))) missing.push(`${path.relative(root, file)}:${source.slice(0, m.index).split("\n").length}: ${literal.slice(0, 80)}`);
+      if (/[가-힣]/.test(tr(spot.as ? spot.as(text) : text))) missing.push(`${path.relative(root, file)}:${source.slice(0, m.index).split("\n").length}: ${literal.slice(0, 80)}`);
     }
 }
 // A pattern that no longer fits the source finds next to nothing: the check
@@ -97,5 +113,7 @@ const short = SPOTS.filter((s) => found.get(s.name) < s.floor);
 for (const s of short) console.error(`only ${found.get(s.name)} ${s.name} found (at least ${s.floor} expected): the pattern no longer fits the source`);
 for (const m of missing) console.error(`not translated: ${m}`);
 if (missing.length) console.error(`${missing.length} of ${checked} texts have no translation (add them to src/i18n/*.json)`);
-if (short.length || missing.length) process.exit(1);
+for (const h of hidden) console.error(`never translated (data-i18n-skip on the same element): ${h}`);
+if (hidden.length) console.error(`${hidden.length} Korean attributes sit on elements marked data-i18n-skip: move the mark to an inner element holding the user's text`);
+if (short.length || missing.length || hidden.length) process.exit(1);
 console.log(`${checked} source texts translate (${SPOTS.map((s) => `${s.name} ${found.get(s.name)}`).join(", ")})`);

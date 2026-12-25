@@ -1,11 +1,11 @@
 // Network tools dialog: ping, TCP port check and DNS lookup (backend: nettools.rs).
 
-import { api, on } from "./api";
+import { api, on, openExternal } from "./api";
 import { writeClipboard } from "./clipboard";
 import { icon } from "./icons";
 import { tr, userText } from "./i18n";
 import { addressKind, expandIpv6, formatIpv6, ipv6Kind, ipv6Subnet, macFormats, reverseName4, sameHost, trimSeparators, reverseName6, reverseZone4, reverseZone6, splitIpv6, parseIpv6Input, parseNetworkList, parseRangeInput, parseSubnetInput, rangeAddresses, rangeToCidrs, splitSubnet, summarizeNetworks, subnetInfo, type SubnetPart } from "./ipLinks";
-import { parsePorts, WELL_KNOWN_PORTS } from "./wellKnownPorts";
+import { parsePorts, WELL_KNOWN_PORTS, webUrl } from "./wellKnownPorts";
 import { parseTarget, PROTOCOLS, type Session } from "./model";
 import { STATE_TEXT, type ViewState } from "./workspace";
 import { state } from "./store";
@@ -42,6 +42,12 @@ type NewSessionHandler = (defaults: Partial<Session>, beforeConnect: () => void)
 let newSession: NewSessionHandler | null = null;
 export function setNewSessionHandler(f: NewSessionHandler) {
   newSession = f;
+}
+/** Connects to these settings without saving a session (main's): "바로 연결"
+ * on an open port the port check found. */
+let quickConnect: ((d: Partial<Session>) => void) | null = null;
+export function setQuickConnector(f: (d: Partial<Session>) => void) {
+  quickConnect = f;
 }
 /** Opens a saved session in a tab (main's): "connect" on an address a sweep found. */
 let openSaved: ((s: Session) => void) | null = null;
@@ -92,15 +98,54 @@ function savedNames(): Map<string, string> {
 function savedHostOptions(): string {
   const seen = new Set<string>();
   const options: string[] = [];
+  const add = (host: string, label: string) => {
+    const key = host.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    options.push(`<option value="${esc(host)}" label="${esc(label)}"></option>`);
+  };
+  // The addresses checked lately first (a saved session's under its name).
+  const recent = recentHosts();
+  if (recent.length) {
+    const keys = new Set(recent.map((x) => x.toLowerCase()));
+    const names = new Map<string, string>();
+    for (const s of state.sessions) {
+      const key = s.host.trim().toLowerCase();
+      if (keys.has(key) && !names.has(key) && s.protocol !== "serial") names.set(key, s.name);
+    }
+    // The list is not translated as a page (data-i18n-skip): its words are.
+    for (const x of recent) add(x, names.get(x.toLowerCase()) ?? tr("최근에 확인함"));
+  }
   for (const s of state.sessions) {
     const host = s.host.trim();
-    const key = host.toLowerCase();
-    if (!host || s.protocol === "serial" || seen.has(key)) continue;
-    seen.add(key);
-    options.push(`<option value="${esc(host)}" label="${esc(s.name)}"></option>`);
+    if (!host || s.protocol === "serial") continue;
+    add(host, s.name);
     if (options.length >= 500) break;
   }
   return options.join("");
+}
+
+/** The addresses ping, the trace, the port check and DNS ran on lately,
+ * newest first: offered again under the tool's examples and first in the
+ * address list. This PC only (PRIVACY.md). */
+const RECENT_KEY = "bx.netRecent";
+const RECENT_KEPT = 8;
+function recentHosts(): string[] {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]");
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim() !== "").slice(0, RECENT_KEPT) : [];
+  } catch {
+    return [];
+  }
+}
+function rememberHost(host: string) {
+  const key = host.toLowerCase();
+  const list = [host, ...recentHosts().filter((x) => x.toLowerCase() !== key)].slice(0, RECENT_KEPT);
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(list));
+  } catch {
+    // Storage full: nothing to offer again, the check itself runs.
+  }
 }
 /** Marks the open tabs connected to a host whose continuous ping went unanswered (main's). */
 let markDevice: (host: string) => void = () => {};
@@ -234,24 +279,51 @@ async function runReachableMany(list: Session[], connect?: (s: Session) => void)
   });
 }
 
-/** Can this PC reach the session's host:port directly? Reported as a toast.
- * Not for serial/TFTP (no TCP port), and not through a proxy, jump host or
- * gateway, where a direct connect would not tell how the session connects. */
-export async function checkReachable(s: Pick<Session, "protocol" | "host" | "port" | "options">): Promise<void> {
+/** Where a check's answer goes: a toast, or a line beside the button that
+ * asked (the session editor's), kept until the next check. */
+export type CheckReport = (kind: "busy" | "success" | "warn" | "error" | "info", text: string) => void;
+const toastReport: CheckReport = (() => {
+  let working: (() => void) | null = null;
+  return (kind, text) => {
+    working?.();
+    working = null;
+    if (kind === "busy") working = toast(text, "info", 120_000);
+    else toast(text, kind, kind === "success" ? 4000 : 8000);
+  };
+})();
+
+/** Can this PC reach the session's host:port directly? With what to look at
+ * when not: nothing listening (refused), or no answer at all (a wrong address,
+ * a firewall). Not for serial/TFTP (no TCP port), and not through a proxy, jump
+ * host or gateway, where a direct connect would not tell how the session connects. */
+export async function checkReachable(s: Pick<Session, "protocol" | "host" | "port" | "options">, report: CheckReport = toastReport): Promise<void> {
   const host = s.host.trim();
-  if (!host) return void toast("호스트를 입력하세요", "warn");
-  if (s.protocol === "serial" || s.protocol === "tftp") return void toast("시리얼과 TFTP는 연결 확인을 할 수 없습니다", "info");
+  if (!host) return void report("warn", "호스트를 입력하세요");
+  if (s.protocol === "serial" || s.protocol === "tftp") return void report("info", "시리얼과 TFTP는 연결 확인을 할 수 없습니다");
   if (s.options.proxyType || String(s.options.jumpHost ?? "").trim() || s.options.gateway)
-    return void toast("프록시·점프 호스트·게이트웨이를 거치는 세션은 직접 확인할 수 없습니다", "info");
+    return void report("info", "프록시·점프 호스트·게이트웨이를 거치는 세션은 직접 확인할 수 없습니다");
   const port = s.port || PROTOCOLS[s.protocol].port;
-  const working = toast("확인하는 중...", "info", 120_000);
+  const at = userText(`${host}:${port}`);
+  report("busy", "확인하는 중...");
   try {
-    const [r] = await api.netPorts(host, [port]).finally(working);
-    if (r?.open) toast(`${userText(`${host}:${port}`)} 포트가 열려 있습니다 (${r.ms ?? 0}ms)`, "success");
-    else toast(`${userText(`${host}:${port}`)} — ${r?.detail ?? "응답 없음"}`, "warn", 6000);
+    const [r] = await api.netPorts(host, [port]);
+    if (r?.open) report("success", `${at} 열림 (${r.ms ?? 0}ms): 이 PC에서 접속할 수 있습니다`);
+    else if (r?.state === "refused") report("warn", `${at} 닫힘: 장비는 응답했지만 이 포트에서 받는 서비스가 없습니다. 포트 번호를 확인하세요`);
+    else if (r?.state === "timeout") report("warn", `${at} 응답 없음: 주소가 맞는지, 방화벽이 막는지 확인하세요`);
+    else report("warn", `${at} — ${r?.detail ?? "응답 없음"}`);
   } catch (err) {
-    toast(errorText(err), "error");
+    report("error", errorText(err));
   }
+}
+
+/** A row of the subnet calculator's result. A value (a mask, a network) is
+ * often wanted alone, for a device's configuration or an ACL: a click (or
+ * Enter) copies just it. The row as text is unchanged for "결과 복사". Only the
+ * value is kept from translation: its button's title is translated. */
+function subnetRow(label: string, value: string, mono = true): string {
+  return `<tr><th>${label}</th>${
+    mono ? `<td class="mono"><button type="button" class="cell-copy" data-copy-cell title="복사"><span data-i18n-skip>${esc(value)}</span></button></td>` : `<td>${esc(value)}</td>`
+  }</tr>`;
 }
 
 /** The subnet calculator's result for an address and prefix length. */
@@ -259,18 +331,17 @@ function subnetTable(ip: string, prefix: number): string {
   const s = subnetInfo(ip, prefix);
   // Where its PTR record lives, and the network's reverse zone (on an octet).
   const zone4 = reverseZone4(s.network, prefix);
-  const row = (label: string, value: string, mono = true) => `<tr><th>${label}</th><td${mono ? ` class="mono" data-i18n-skip` : ""}>${esc(value)}</td></tr>`;
   return `<table class="nettools-table subnet-table"><tbody>
-      ${row("주소", `${ip}/${prefix}`)}
-      ${row("종류", addressKind(ip), false)}
-      ${row("네트워크", `${s.network}/${prefix}`)}
-      ${prefix < 31 ? row("브로드캐스트", s.broadcast) : ""}
-      ${row("사용 가능한 범위", s.first === s.last ? s.first : `${s.first} – ${s.last}`)}
-      ${row("호스트 수", s.hosts.toLocaleString())}
-      ${row("서브넷 마스크", s.mask)}
-      ${row("와일드카드 마스크", s.wildcard)}
-      ${row("PTR 이름", reverseName4(ip))}
-      ${zone4 ? row("역방향 영역", zone4) : ""}
+      ${subnetRow("주소", `${ip}/${prefix}`)}
+      ${subnetRow("종류", addressKind(ip), false)}
+      ${subnetRow("네트워크", `${s.network}/${prefix}`)}
+      ${prefix < 31 ? subnetRow("브로드캐스트", s.broadcast) : ""}
+      ${subnetRow("사용 가능한 범위", s.first === s.last ? s.first : `${s.first} – ${s.last}`)}
+      ${subnetRow("호스트 수", s.hosts.toLocaleString())}
+      ${subnetRow("서브넷 마스크", s.mask)}
+      ${subnetRow("와일드카드 마스크", s.wildcard)}
+      ${subnetRow("PTR 이름", reverseName4(ip))}
+      ${zone4 ? subnetRow("역방향 영역", zone4) : ""}
     </tbody></table>${prefix === 31 ? `<p class="muted small">/31은 점대점 링크라 두 주소를 모두 씁니다 (RFC 3021).</p>` : ""}${prefix < 32 ? splitControl(prefix) : ""}`;
 }
 
@@ -287,18 +358,17 @@ function splitControl(prefix: number, bits = 32): string {
 /** The subnet calculator's result for an IPv6 address and prefix length. */
 function ipv6Table(n: bigint, prefix: number, assumed: boolean): string {
   const s = ipv6Subnet(n, prefix);
-  const row = (label: string, value: string, mono = true) => `<tr><th>${label}</th><td${mono ? ` class="mono" data-i18n-skip` : ""}>${esc(value)}</td></tr>`;
   const bits = 128 - prefix;
   const zone6 = reverseZone6(n, prefix);
   return `<table class="nettools-table subnet-table"><tbody>
-      ${row("주소", `${formatIpv6(n)}/${prefix}`)}
-      ${row("전체 표기", expandIpv6(n))}
-      ${row("종류", ipv6Kind(n), false)}
-      ${row("네트워크", `${formatIpv6(s.network)}/${prefix}`)}
-      ${row("주소 범위", s.size === 1n ? formatIpv6(s.network) : `${formatIpv6(s.network)} – ${formatIpv6(s.last)}`)}
-      ${row("주소 수", bits > 20 ? `2^${bits} (${s.size.toLocaleString()})` : s.size.toLocaleString())}
-      ${row("PTR 이름", reverseName6(n))}
-      ${zone6 ? row("역방향 영역", zone6) : ""}
+      ${subnetRow("주소", `${formatIpv6(n)}/${prefix}`)}
+      ${subnetRow("전체 표기", expandIpv6(n))}
+      ${subnetRow("종류", ipv6Kind(n), false)}
+      ${subnetRow("네트워크", `${formatIpv6(s.network)}/${prefix}`)}
+      ${subnetRow("주소 범위", s.size === 1n ? formatIpv6(s.network) : `${formatIpv6(s.network)} – ${formatIpv6(s.last)}`)}
+      ${subnetRow("주소 수", bits > 20 ? `2^${bits} (${s.size.toLocaleString()})` : s.size.toLocaleString())}
+      ${subnetRow("PTR 이름", reverseName6(n))}
+      ${zone6 ? subnetRow("역방향 영역", zone6) : ""}
     </tbody></table>${assumed ? `<p class="muted small">접두사 없이 입력하면 /64로 계산합니다 (다른 길이는 /48처럼 주소 뒤에 적으세요).</p>` : ""}${prefix < 128 ? splitControl(prefix, 128) : ""}`;
 }
 
@@ -605,6 +675,7 @@ export function openNetworkTools(initialHost = "", initialTool: NetTool = "ping"
   // box it objects to is hidden (DNS lookup).
   const form = m.root.querySelector<HTMLFormElement>(".nettools-form")!;
   const host = form.querySelector<HTMLInputElement>("[name=host]")!;
+  const hostList = form.querySelector<HTMLDataListElement>("datalist")!;
   const extra = form.querySelector<HTMLInputElement>("[name=extra]")!;
   // The DNS tool's record type: addresses (A, AAAA; a name of an address) or one kind of record.
   const dnsType = form.querySelector<HTMLSelectElement>("[name=dnsType]")!;
@@ -626,6 +697,13 @@ export function openNetworkTools(initialHost = "", initialTool: NetTool = "ping"
    * on coming back to the sweep. */
   let swept: { host: string; prefix: string } | null = null;
   let kept: Node[] | null = null;
+  /** The last result of each check (ping, trace, ports, DNS) and what it was
+   * run on: shown again on coming back to that check while the box holds the
+   * same address, else the check's own empty state (a ping's output never
+   * sits under "Port check", its copy button copying it). `shown`: what the
+   * result on screen is for. */
+  const results = new Map<NetTool, { host: string; extra: string; nodes: Node[]; copy: boolean }>();
+  let shown: { host: string; extra: string } | null = null;
   // The addresses the last sweep had answer its ping (one seen by ARP alone
   // would never answer the watch's ping either), to watch through a
   // maintenance window: by a saved session's name when there is one.
@@ -671,9 +749,14 @@ export function openNetworkTools(initialHost = "", initialTool: NetTool = "ping"
    * one line, too narrow for the forms a range or a list takes). */
   const placeholder = () => {
     const [what, examples] = EMPTY_TEXT[tool];
-    out.innerHTML = `<div class="nettools-empty" data-empty><p class="muted">${esc(what)}</p><p class="nettools-examples"><span class="muted small">예:</span>${examples
-      .map((x) => `<button type="button" class="nettools-example" data-example="${esc(x)}" data-i18n-skip title="주소 칸에 넣기">${esc(x)}</button>`)
-      .join("")}</p></div>`;
+    const chip = (x: string) => `<button type="button" class="nettools-example" data-example="${esc(x)}" title="주소 칸에 넣기"><span data-i18n-skip>${esc(x)}</span></button>`;
+    // The calculator and the scan take networks, not the hosts checked here.
+    const recent = tool === "subnet" || tool === "sweep" ? [] : recentHosts();
+    out.innerHTML = `<div class="nettools-empty" data-empty><p class="muted">${esc(what)}</p><p class="nettools-examples"><span class="muted small">예:</span>${examples.map(chip).join("")}</p>${
+      recent.length
+        ? `<p class="nettools-examples"><span class="muted small">최근:</span>${recent.map(chip).join("")}<button type="button" class="nettools-recent-clear" data-recent-clear title="최근에 확인한 주소 목록을 지웁니다">지우기</button></p>`
+        : ""
+    }</div>`;
     copyBtn.hidden = true;
     freeBtn.hidden = watchBtn.hidden = true;
   };
@@ -800,6 +883,19 @@ export function openNetworkTools(initialHost = "", initialTool: NetTool = "ping"
     else if (tool === "sweep") mirrorPrefix();
   });
   out.addEventListener("click", (e) => {
+    const cell = (e.target as Element).closest<HTMLElement>("[data-copy-cell]");
+    if (cell) {
+      void writeClipboard(cell.innerText.trim());
+      toast("복사했습니다", "success", 1200);
+      return;
+    }
+    if ((e.target as Element).closest("[data-recent-clear]")) {
+      localStorage.removeItem(RECENT_KEY);
+      hostList.innerHTML = savedHostOptions();
+      placeholder();
+      host.focus();
+      return;
+    }
     const b = (e.target as Element).closest<HTMLElement>("[data-example]");
     if (!b) return;
     host.value = b.dataset.example ?? "";
@@ -832,6 +928,9 @@ export function openNetworkTools(initialHost = "", initialTool: NetTool = "ping"
     const was = tool;
     tool = t;
     if (was === "sweep" && t !== "sweep" && swept !== null) kept = [...out.childNodes];
+    const checks = (x: NetTool) => x === "ping" || x === "trace" || x === "ports" || x === "dns";
+    if (was !== t && checks(was) && shown && out.firstElementChild && !out.querySelector(":scope > [data-empty]"))
+      results.set(was, { ...shown, nodes: [...out.childNodes], copy: !copyBtn.hidden });
     m.root.querySelectorAll<HTMLElement>("[data-tool]").forEach((b) => {
       b.classList.toggle("on", b.dataset.tool === t);
       b.setAttribute("aria-selected", String(b.dataset.tool === t));
@@ -902,8 +1001,15 @@ export function openNetworkTools(initialHost = "", initialTool: NetTool = "ping"
       extra.value = DEFAULT_PORTS;
       extra.title = "포트 또는 서비스 이름 (쉼표, 범위 8000-8010, 예: ssh, https, rdp)";
     }
+    const back = was !== t && checks(t) ? results.get(t) : undefined;
+    if (back && back.host === host.value.trim()) {
+      out.replaceChildren(...back.nodes);
+      if (t !== "dns") extra.value = back.extra;
+      shown = { host: back.host, extra: back.extra };
+      copyBtn.hidden = !back.copy;
+    } else if (was !== t && checks(t)) placeholder();
     // The empty state is the tool's own.
-    if (!out.firstElementChild || out.querySelector(":scope > [data-empty]")) placeholder();
+    else if (!out.firstElementChild || out.querySelector(":scope > [data-empty]")) placeholder();
     host.focus();
   };
   // Not while a run is going: its result would land under the other tool.
@@ -932,7 +1038,7 @@ export function openNetworkTools(initialHost = "", initialTool: NetTool = "ping"
       if (wide) {
         const part = `${subnetInfo(wide.network, 22).network}/22`;
         out.innerHTML = `<p class="danger-text">/${prefix} 네트워크는 주소가 ${(2 ** (32 - prefix)).toLocaleString()}개라 한 번에 검사할 수 없습니다. /22(호스트 1022개) 단위로 나눠 검사하세요.</p>
-          <p class="nettools-examples"><span class="muted small">예:</span><button type="button" class="nettools-example" data-example="${esc(part)}" data-i18n-skip title="주소 칸에 넣기">${esc(part)}</button></p>`;
+          <p class="nettools-examples"><span class="muted small">예:</span><button type="button" class="nettools-example" data-example="${esc(part)}" title="주소 칸에 넣기"><span data-i18n-skip>${esc(part)}</span></button></p>`;
       } else if (range) {
         out.innerHTML = `<p class="danger-text">범위의 주소가 1024개보다 많아 한 번에 검사할 수 없습니다. 범위를 나눠 검사하세요.</p>`;
       } else {
@@ -990,7 +1096,8 @@ export function openNetworkTools(initialHost = "", initialTool: NetTool = "ping"
       // with it; its name (DNS, the hosts file) is filled in once looked up.
       // A MAC column only when some host is on this PC's own segment.
       const withMac = hits.some((h) => h.mac);
-      out.innerHTML = `<p class="muted small"><span>${esc(`${all.length}개 중 ${pinged}개 응답`)}</span>${
+      // The addresses examined, first to last: what "/24" or a range came to.
+      out.innerHTML = `<p class="muted small"><span class="mono" data-i18n-skip>${esc(all.length > 1 ? `${all[0]} ~ ${all[all.length - 1]}` : all[0])}</span> · <span>${esc(`${all.length}개 중 ${pinged}개 응답`)}</span>${
         hits.length > pinged ? ` · <span>${esc(`ping에 응답하지 않고 ARP로만 확인된 장비 ${hits.length - pinged}개`)}</span>` : ""
       } · <span>방화벽이 ping을 막는 장비는 응답 없음으로 보입니다</span></p>${diff}
         ${
@@ -1314,6 +1421,7 @@ export function openNetworkTools(initialHost = "", initialTool: NetTool = "ping"
     if (!b || busy) return;
     if (b.dataset.tlsPort) return void showCertificate(b.dataset.tlsHost ?? "", Number(b.dataset.tlsPort));
     if (b.dataset.bannerPort) return void showBanner(b.dataset.bannerHost ?? "", Number(b.dataset.bannerPort));
+    if (b.dataset.webUrl) return void openExternal(b.dataset.webUrl).catch((err) => toast(errorText(err), "error"));
     // Under the address, by mouse or by keyboard (Enter on it).
     const r = b.getBoundingClientRect();
     // A MAC: copied in the notation the next tool or switch wants.
@@ -1321,12 +1429,14 @@ export function openNetworkTools(initialHost = "", initialTool: NetTool = "ping"
     if (mac) return void contextMenu(r.left, r.bottom + 2, macFormats(mac).map((m) => ({ label: m.text, icon: "Copy", hint: m.style, action: () => void writeClipboard(m.text) })));
     const ip = b.dataset.ip;
     if (!ip) return;
-    // An open port found by the port check: a session of its kind, to that port
-    // (in the editor first: nothing connects from here).
+    // An open port found by the port check: a connection of its kind to that
+    // port, now (not saved: one click, one connection) or as a session made
+    // in the editor first.
     const port = Number(b.dataset.port);
     const protocol = PORT_PROTOCOL[port];
     if (protocol)
       return void contextMenu(r.left, r.bottom + 2, [
+        ...(quickConnect ? [{ label: "바로 연결 (저장하지 않음)", icon: "Zap", hint: `${PROTOCOLS[protocol].label} :${port}`, action: () => (closeAll(), quickConnect?.({ protocol, host: ip, port })) }] : []),
         { label: "이 포트로 새 세션 만들기…", icon: "Plus", hint: `${PROTOCOLS[protocol].label} :${port}`, action: () => newSession?.({ protocol, host: ip, port }, closeAll) },
         ...deviceItems(ip, closeAll),
       ]);
@@ -1361,6 +1471,9 @@ export function openNetworkTools(initialHost = "", initialTool: NetTool = "ping"
       flagField(host);
       return void toast("호스트를 입력하세요", "warn", 2500);
     }
+    rememberHost(target);
+    hostList.innerHTML = savedHostOptions();
+    shown = { host: target, extra: extra.value };
     if (tool === "ping" && cont.checked) return void runWatch(target);
     if (tool === "trace") return void runTrace(target);
     busy = true;
@@ -1390,7 +1503,7 @@ export function openNetworkTools(initialHost = "", initialTool: NetTool = "ping"
             (r) => `<tr class="${r.open ? "open" : "closed"}"><td class="mono">${
               // An open port of a kind of session the app has: a new session to it.
               r.open && PORT_PROTOCOL[r.port] && newSession
-                ? `<button type="button" class="sweep-link" data-ip="${esc(target)}" data-port="${r.port}" title="이 포트로 새 세션 만들기">${r.port}</button>`
+                ? `<button type="button" class="sweep-link" data-ip="${esc(target)}" data-port="${r.port}" title="바로 연결하거나 세션으로 저장">${r.port}</button>`
                 : r.port
             }</td>
               <td>${r.open ? icon("Check", 13) : icon("X", 13)} ${esc(r.open ? "열려 있음" : r.detail)}${
@@ -1399,6 +1512,13 @@ export function openNetworkTools(initialHost = "", initialTool: NetTool = "ping"
               }${
                 // A service that greets first (SSH, FTP, SMTP, POP3, IMAP): its first line.
                 r.open && SPEAKS_FIRST.has(r.port) ? ` <button type="button" class="sweep-link tls-cert-btn" data-banner-host="${esc(target)}" data-banner-port="${r.port}" title="서버가 먼저 보내는 첫 줄(종류·버전) 읽기">배너</button>` : ""
+              }${
+                // A web server (a device's management page): its page in the browser.
+                r.open && webUrl(target, r.port) ? ` <button type="button" class="sweep-link tls-cert-btn" data-web-url="${esc(webUrl(target, r.port)!)}" title="${esc(webUrl(target, r.port)!)}">브라우저에서 열기</button>` : ""
+              }${
+                // A port of a kind of session the app has: said in words, not
+                // only on its number (the same menu: connect now, or save).
+                r.open && PORT_PROTOCOL[r.port] && newSession ? ` <button type="button" class="sweep-link tls-cert-btn" data-ip="${esc(target)}" data-port="${r.port}" title="바로 연결하거나 세션으로 저장">연결…</button>` : ""
               }</td><td class="muted">${r.ms != null ? `${r.ms} ms` : ""}</td>${
                 named ? `<td class="muted mono" data-i18n-skip>${WELL_KNOWN_PORTS[r.port] ?? ""}</td>` : ""
               }</tr>`,
@@ -1409,10 +1529,9 @@ export function openNetworkTools(initialHost = "", initialTool: NetTool = "ping"
         if (portTable) sortableTable(portTable);
       } else {
         // One kind of record (MX, TXT, SRV…): a table of what the name has.
-        if (dnsType.value) {
-          // An address has no MX or TXT of its own: its name is the A · AAAA lookup's (PTR).
-          if (isIPv4(target) || target.includes(":"))
-            return void (out.innerHTML = `<p class="muted">${esc("IP 주소의 이름은 종류를 A · AAAA로 두고 조회하세요 (PTR).")}</p>`);
+        // An address has no MX or TXT of its own: whatever kind is picked, its
+        // name is looked up (PTR, below), not a message to pick another kind.
+        if (dnsType.value && !(isIPv4(target) || target.includes(":"))) {
           // "모두": the kinds a name usually has, asked at once, in one table
           // (SRV is under its own _service._proto names, so not among them).
           const all = dnsType.value === "ALL";
@@ -1459,15 +1578,18 @@ export function openNetworkTools(initialHost = "", initialTool: NetTool = "ping"
           return;
         }
         const res = await api.netDns(target);
+        // Each address or name found: the next step from it (ping, its ports,
+        // a session), as an address in the sweep or a trace's hop.
+        const link = (a: string) => `<li class="mono"><button type="button" class="sweep-link" data-ip="${esc(a)}" title="Ping, 포트 확인, 새 세션 만들기"><span data-i18n-skip>${esc(a)}</span></button></li>`;
         // An address: what it is called (its PTR record), or that it has no name.
         if (res.reverse) {
           out.innerHTML = res.name
-            ? `<p class="muted small">${esc(userText(target))}의 이름 (PTR)</p><ul class="nettools-list"><li class="mono" data-i18n-skip>${esc(res.name)}</li></ul><p class="muted small">${res.ms} ms</p>`
+            ? `<p class="muted small">${esc(userText(target))}의 이름 (PTR)</p><ul class="nettools-list">${link(res.name)}</ul><p class="muted small">${res.ms} ms</p>`
             : `<p class="muted">${esc(userText(target))}에 등록된 이름(PTR)이 없습니다.</p>`;
           return;
         }
         out.innerHTML = res.addresses.length
-          ? `<ul class="nettools-list">${res.addresses.map((a) => `<li class="mono">${esc(a)}</li>`).join("")}</ul><p class="muted small">${res.ms} ms</p>`
+          ? `<ul class="nettools-list">${res.addresses.map(link).join("")}</ul><p class="muted small">${res.ms} ms</p>`
           : `<p class="muted">주소가 없습니다.</p>`;
       }
     } catch (err) {
@@ -1488,6 +1610,9 @@ export function openNetworkTools(initialHost = "", initialTool: NetTool = "ping"
   if (continuous && initialTool === "ping") cont.checked = true;
   setTool(initialTool);
   if (startNow && initialHost.trim()) form.requestSubmit();
+  // An address handed in (the tab's, one picked in output): Enter runs on it,
+  // typing replaces it.
+  else if (initialHost) host.select();
 }
 
 /** Several devices watched at once with a continuous ping each (the session

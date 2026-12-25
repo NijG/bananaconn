@@ -21,6 +21,7 @@ const SHOW = 2000;
 /** RFC 5424 severity keywords 0-7, as devices print them (Cisco's log
  * message numbers too): owned by syslogPri.ts, which names a PRI with them. */
 import { facilityName, SEVERITY } from "./syslogPri";
+import { commandList } from "./fileServers";
 export { SEVERITY };
 
 /** A message kept: numbered in arrival order, its text lower-cased once for
@@ -78,6 +79,23 @@ export async function initSyslog() {
 /** The status bar's button while it runs. */
 export function syslogBadge(): string {
   return status ? `<button class="sb-server" data-syslog title="${esc(status.addresses.join("\n"))}">${icon("ScrollText", 13)}Syslog :${status.port}</button>` : "";
+}
+
+/** For a receiver other devices can reach (its address on the network): the
+ * line that makes a device send its log here, this PC's address and the port
+ * filled in, and one that sends a test message from a Linux host, to copy
+ * (never typed into a terminal from here). Huawei VRP and H3C Comware take
+ * "info-center loghost" in the system view; on 514 only, where both agree. */
+function senderCommands(s: SyslogStatus): string {
+  const ip = s.addresses.map((a) => /^udp:\/\/(\d{1,3}(?:\.\d{1,3}){3}):\d+$/.exec(a)?.[1]).find((a) => a && a !== "127.0.0.1");
+  if (!ip) return "";
+  const std = s.port === 514;
+  const rows: [string, string, string, string][] = [
+    [`logging host ${ip}${std ? "" : ` transport udp port ${s.port}`}`, "이 PC로 로그 보내기 (설정 모드에서)", "", "Cisco IOS"],
+    ...(std ? [[`info-center loghost ${ip}`, "이 PC로 로그 보내기 (시스템 보기에서)", "", "Huawei · H3C"] as [string, string, string, string]] : []),
+    [`logger -d -n ${ip} -P ${s.port} "BananaConn syslog test"`, "이 PC로 시험 메시지 보내기", "", "Linux"],
+  ];
+  return commandList(rows, "장비용 명령", "장비에서 쓸 명령 (눌러서 복사)");
 }
 
 /** `alert`: a beep, the taskbar flashing and a notification for an err or
@@ -559,7 +577,7 @@ export function openSyslog(from?: string) {
       ? `<div class="ftpd-on"><span class="sb-dot connected"></span><b>수신 중</b><span class="muted">UDP ${status.port}</span></div>
          <div class="ftpd-addrs">${status.addresses
            .map((a) => `<button type="button" class="ftpd-addr" data-addr="${esc(a)}" title="주소 복사">${icon("Copy", 13)}<code>${esc(a)}</code></button>`)
-           .join("")}</div>
+           .join("")}${senderCommands(status)}</div>
          ${status.file ? `<p class="muted small syslog-saving">${icon("Save", 13)}<span>파일에 저장 중</span> <code data-i18n-skip>${esc(status.file)}</code> <span class="muted" data-file-size data-i18n-skip></span></p>` : ""}`
       : `<div class="ftpd-off"><span class="sb-dot idle"></span><b>중지됨</b><span class="muted">수신을 시작하면 장비가 보내는 로그가 여기에 나타납니다.</span></div>`;
     if (html !== drawnState) {
@@ -799,6 +817,11 @@ export function openSyslog(from?: string) {
   const off = () => (offMessages(), offLanguage());
 
   stateBox.addEventListener("click", async (e) => {
+    const cmd = (e.target as HTMLElement).closest<HTMLElement>("[data-cmd]");
+    if (cmd) {
+      await writeClipboard(cmd.dataset.cmd!);
+      return void toast("명령을 복사했습니다", "success", 1600);
+    }
     const b = (e.target as HTMLElement).closest<HTMLElement>("[data-addr]");
     if (!b) return;
     await writeClipboard(b.dataset.addr!);
@@ -967,7 +990,7 @@ export function openSyslog(from?: string) {
       // Its console or shell, already open: the window steps aside for it.
       // Otherwise its saved sessions, to connect (the window closes first; receiving goes on).
       ...deviceItems(ip, () => m.close()),
-      { label: "네트워크 도구", icon: "Activity", hint: "ping · 포트 · DNS", action: () => openNetworkTools(ip, "ping", null, false, false, () => m.close()) },
+      { label: "네트워크 도구", icon: "Activity", hint: "ping · 경로 추적 · 포트 · DNS", action: () => openNetworkTools(ip, "ping", null, false, false, () => m.close()) },
       // Does it still answer (a device sending "link down" or a reload)?
       { label: "연속 ping으로 지켜보기", icon: "Activity", action: () => openNetworkTools(ip, "ping", null, true, true, () => m.close()) },
       // The window closes as the session connects (receiving goes on), so its tab is not left behind it.

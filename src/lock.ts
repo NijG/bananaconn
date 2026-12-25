@@ -20,8 +20,10 @@ export const appLock = {
   get locked() {
     return !!screen;
   },
+  /** `f` on every change of the lock; the returned function stops it. */
   onChange(f: () => void) {
     listeners.add(f);
+    return () => void listeners.delete(f);
   },
 };
 const changed = () => listeners.forEach((f) => f());

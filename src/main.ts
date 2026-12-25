@@ -8,25 +8,28 @@ import { fileServerBadges, fileServers, initFileServers, openFileServer } from "
 import { ftpServer, ftpServerBadge, initFtpServer, openFtpServer } from "./ftpServer";
 import { initSyslog, openSyslog, setSyslogTabMarker, syslog, syslogBadge, syslogSender } from "./syslog";
 import { mountHome } from "./home";
+import { saveLastTabs } from "./lastTabs";
 import { appLock, initLock, lockNow } from "./lock";
 import { clearAllDeviceAlerts, clearDeviceAlert, deviceAlertList, markDeviceAlert, onDeviceAlerts } from "./deviceAlerts";
-import { lastWatchList, openMultiWatch, openNetworkTools, setDeviceMarker, setDeviceTabFinder, setNewSessionHandler, setSessionOpener } from "./nettools";
+import { lastWatchList, openMultiWatch, openNetworkTools, setDeviceMarker, setDeviceTabFinder, setNewSessionHandler, setQuickConnector, setSessionOpener } from "./nettools";
 import { openCommandPalette } from "./palette";
-import { fileSessionFor, fileTabName } from "./transfer";
-import { GatewayLink, openTunnelManager } from "./tunnels";
+import { fileSessionFor, fileTabName, shellSessionFor } from "./transfer";
+import { toggleFullscreen } from "./fullscreen";
+import { openKnownHosts } from "./hostKeys";
+import { GatewayLink, onOpenTunnels, openTunnelCount, openTunnelManager } from "./tunnels";
 import { icon } from "./icons";
 import { parseSubnetInput, sameHost } from "./ipLinks";
-import { endpoint, formatTarget, hasScheme, newSession, parseTarget, PROTOCOLS, schemeProtocol, type Protocol, type Session } from "./model";
+import { BAUD_RATES, commandTarget, endpoint, formatTarget, hasScheme, isProduction, newSession, parseTarget, PROTOCOLS, schemeProtocol, serialSettings, vncTarget, type Protocol, type Session } from "./model";
 import { editSession } from "./sessionEditor";
 import { openSettings } from "./settings";
 import { Sidebar } from "./sidebar";
-import { loadAll, saveLocal, savesSettled, state, subscribe, touchSession } from "./store";
-import { isLanguage, LANGUAGES, setLanguage, userText, type Language } from "./i18n";
+import { loadAll, patchSession, saveLocal, savesSettled, state, subscribe, touchSession } from "./store";
+import { isLanguage, LANGUAGES, setLanguage, tr, userText, type Language } from "./i18n";
 import { confirmDialog, contextMenu, elapsedText, errorText, esc, installCapsLockHint, type MenuItem, setPressed, toast } from "./ui";
 import { openVault } from "./vault";
 import { installFastTips } from "./tooltip";
 
-import { clockAt, STATE_TEXT, Workspace, type Layout, type MonitorInfo, type View } from "./workspace";
+import { clockAt, endedText, STATE_TEXT, Workspace, type Layout, type MonitorInfo, type View } from "./workspace";
 import { checkForUpdate, installUpdate, loadVersion, onUpdateChange, startAutoUpdate, updateBadge } from "./updates";
 import { ACTIONS, actionFor, withKey } from "./keymap";
 // Loaded on first use: noVNC probes the video decoder when imported, and
@@ -103,6 +106,25 @@ function openFiles(s: Session, beside?: View) {
   addWhenLoaded(async () => {
     const { FilesView } = await loadFiles();
     ws.addBeside(files, new FilesView(files, ws, beside), beside);
+  });
+}
+
+/** The SSH terminal of an SFTP tab opened on its own (its "SSH 터미널"): the
+ * saved SSH session of that server and account if there is one (its own
+ * settings), else one made from the SFTP session; beside it, linked to it. */
+function openShellFor(s: Session, files: View & { terminal?: View }) {
+  const saved = state.sessions.find(
+    (x) => x.protocol === "ssh" && x.host.trim().toLowerCase() === s.host.trim().toLowerCase() && x.port === s.port && (x.username ?? "") === (s.username ?? ""),
+  );
+  const ssh = saved ?? shellSessionFor(s);
+  if (saved) touchSession(saved.id);
+  addWhenLoaded(async () => {
+    const view = new (await loadTerminal()).TerminalView(ssh, ws, openFiles);
+    view.markFilesBeside();
+    ws.addBeside(ssh, view, files);
+    files.terminal = view;
+    // Its login (a password, a host key) is answered there.
+    ws.focusView(view);
   });
 }
 
@@ -209,12 +231,20 @@ function open(s: Session) {
   addWhenLoaded(async () => {
     let view: View;
     if (kind === "terminal") view = new (await loadTerminal()).TerminalView(s, ws, openFiles);
-    else if (kind === "files") view = new (await loadFiles()).FilesView(s, ws);
+    else if (kind === "files") view = new (await loadFiles()).FilesView(s, ws, undefined, openShellFor);
     else if (kind === "tftp") view = new (await import("./views/tftp")).TftpView(s, ws);
     else if (kind === "vnc") view = new (await import("./views/vnc")).VncView(s, ws, open, openFiles);
     else view = new (await loadRdp()).RdpView(s, ws, launchRdp, open);
     ws.add(s, view);
   });
+}
+
+/** The tunnel manager's "새 SSH 세션 만들기": the editor for an SSH session;
+ * one saved to connect opens as from the session list. */
+async function newSshForTunnel(): Promise<Session | null> {
+  const res = await editSession(null, { protocol: "ssh" });
+  if (res?.connect) open(res.session);
+  return res?.session ?? null;
 }
 
 /** `beforeConnect`: run when the session is saved to connect, before its tab opens. */
@@ -247,16 +277,19 @@ const sidebar = new Sidebar($("#sidebar"), {
   connect: open,
   edit,
   openFiles,
-  // The most live of its tabs (the one its dot tells of).
-  goToTab: (id) => {
-    const best = ws.liveTab((t) => t.session.id === id);
-    if (best) ws.activate(best.id);
-  },
+  goToTab: (id) => sessionTab(id)?.(),
 });
+/** A saved session's open tab, the most live of them (the one its dot in the
+ * session list tells of), as a way to bring it to the front; null: none open. */
+function sessionTab(id: string): (() => void) | null {
+  const best = ws.liveTab((t) => t.session.id === id);
+  return best ? () => ws.activate(best.id) : null;
+}
 ws.editHandler = (s) => void edit(s);
 ws.newSessionHandler = (defaults) => void edit(null, defaults);
 setNewSessionHandler((defaults, beforeConnect) => void edit(null, defaults, beforeConnect));
 setSessionOpener(open);
+setQuickConnector(connectNow);
 // Any password box (logins, the master password, the vault): Caps Lock on is said under it.
 installCapsLockHint();
 installFastTips();
@@ -273,7 +306,7 @@ ws.tabMenuExtra = (s) => {
   // dropped today, seen from the tab without finding it in the session list.
   const saved = state.sessions.find((x) => x.id === s.id);
   return [
-    ...(saved && lastConnect(saved.id) ? [{ label: "연결 기록…", icon: "History", action: () => void import("./connectHistoryView").then((m) => m.openConnectHistory(saved, open)) }] : []),
+    ...(saved && lastConnect(saved.id) ? [{ label: "연결 기록…", icon: "History", action: () => void import("./connectHistoryView").then((m) => m.openConnectHistory(saved, open, sessionTab)) }] : []),
     ...(sender ? [{ label: "이 장비의 Syslog 메시지", icon: "ScrollText", action: () => openSyslog(sender) }] : []),
   ];
 };
@@ -307,6 +340,19 @@ mountHome($("#home"), {
   connect: open,
   edit: (s: Session) => void edit(s),
   vault: () => openVault(),
+  tool: (t, at) =>
+    t === "net" ? openNetworkTools("") : t === "tunnel" ? openTunnelManager(newSshForTunnel) : t === "server" ? serverMenu(at) : openSyslog(),
+  reopen: (list, layout) => {
+    list.forEach(open);
+    // Split as it was once they are all in: the first in the first pane, the
+    // next ones in the others (setLayout fills empty panes in tab order).
+    if (layout !== "single")
+      addWhenLoaded(async () => {
+        const first = ws.tabs.find((t) => t.session.id === list[0]?.id);
+        if (first) ws.activate(first.id);
+        ws.setLayout(layout);
+      });
+  },
 });
 
 const app = $("#app");
@@ -388,9 +434,52 @@ const quickHistory = (): Record<string, string[]> => {
     }
   return all;
 };
-function renderQuickHistory() {
-  quickList.innerHTML = (quickHistory()[quickProto.value] ?? []).map((t) => `<option value="${esc(t)}">`).join("");
+/** Text Enter takes for an address, not a saved session's name (see the
+ * submit handler): a "@", a port or scheme, an IPv4. */
+const readsAsAddress = (text: string) => /[@:]/.test(text) || /^\d+(\.\d+){3}$/.test(text);
+const QUICK_NAMES = 8;
+/** What the quick-connect box suggests: the addresses typed before for the
+ * picked protocol, then, while a name is typed, the saved sessions whose name
+ * holds it (those starting with it first, then the latest used; 8 at most),
+ * each as Enter opens it: by its own protocol and login. Only names Enter
+ * opens by name: not read as an address, and no other session's. One pass
+ * over the sessions per key, nothing kept per session. */
+function renderQuickHistory(typed = "") {
+  const low = typed.trim().toLowerCase();
+  let names = "";
+  if (low && !readsAsAddress(low)) {
+    const rank = (s: Session) => [s.name.trim().toLowerCase().startsWith(low) ? 1 : 0, s.lastUsed ?? 0];
+    const better = (a: Session, b: Session) => {
+      const [pa, ua] = rank(a);
+      const [pb, ub] = rank(b);
+      return pa !== pb ? pa > pb : ua > ub;
+    };
+    const top: Session[] = [];
+    for (const s of state.sessions) {
+      const n = s.name.trim().toLowerCase();
+      if (!n.includes(low) || readsAsAddress(n)) continue;
+      if (top.length === QUICK_NAMES && !better(s, top[QUICK_NAMES - 1])) continue;
+      let i = top.length;
+      while (i > 0 && better(s, top[i - 1])) i--;
+      top.splice(i, 0, s);
+      if (top.length > QUICK_NAMES) top.pop();
+    }
+    // A name two sessions share: Enter would not know which (left out).
+    const want = new Set(top.map((s) => s.name.trim().toLowerCase()));
+    const count = new Map<string, number>();
+    if (want.size)
+      for (const s of state.sessions) {
+        const n = s.name.trim().toLowerCase();
+        if (want.has(n)) count.set(n, (count.get(n) ?? 0) + 1);
+      }
+    names = top
+      .filter((s) => count.get(s.name.trim().toLowerCase()) === 1)
+      .map((s) => `<option value="${esc(s.name.trim())}" label="${esc(`${tr("저장한 세션")} · ${PROTOCOLS[s.protocol].label} · ${endpoint(s)}`)}">`)
+      .join("");
+  }
+  quickList.innerHTML = (quickHistory()[quickProto.value] ?? []).map((t) => `<option value="${esc(t)}">`).join("") + names;
 }
+quickTarget.addEventListener("input", () => renderQuickHistory(quickTarget.value));
 function rememberQuick(proto: string, typed: string) {
   const target = withoutPassword(typed);
   const all = quickHistory();
@@ -407,7 +496,7 @@ const quickPlaceholder = () => {
   quickTarget.placeholder = serial ? "빠른 연결  ·  COM3 또는 COM3:115200" : "빠른 연결  ·  예: root@192.168.0.10:22";
   quickTarget.title = serial
     ? "COM 포트(예: COM3, 속도까지 COM3:115200)를 입력하고 Enter를 누르면 바로 연결합니다. 최근에 입력한 포트는 ↓ 키로 고릅니다"
-    : "주소(user@host:포트) 또는 저장한 세션 이름을 입력하고 Enter를 누르면 바로 연결합니다. 최근에 입력한 주소는 ↓ 키로 고릅니다";
+    : "주소(user@host:포트) 또는 저장한 세션 이름을 입력하고 Enter를 누르면 바로 연결합니다. 최근에 입력한 주소와, 이름 일부가 맞는 저장한 세션은 ↓ 키로 고릅니다";
 };
 quickPlaceholder();
 quickProto.addEventListener("change", () => {
@@ -415,6 +504,23 @@ quickProto.addEventListener("change", () => {
   saveLocal("bx.quickProto", quickProto.value);
   renderQuickHistory();
 });
+/** A connection to these settings without saving a session (the palette's
+ * and the port check's "바로 연결"): a quick tab, kept in the quick-connect
+ * history like one typed in the bar. */
+function connectNow(d: Partial<Session>) {
+  const protocol = d.protocol ?? "ssh";
+  const s: Session = {
+    ...newSession(protocol),
+    id: `quick-${crypto.randomUUID()}`,
+    host: d.host ?? "",
+    port: d.port ?? PROTOCOLS[protocol].port,
+    username: d.username ?? "",
+  };
+  s.name = endpoint(s);
+  open(s);
+  // Its default port left out, as one typed in the bar would be ("host", not "host:22").
+  rememberQuick(protocol, formatTarget({ username: s.username, host: s.host, port: s.port === PROTOCOLS[protocol].port ? null : s.port }));
+}
 /** Quick serial: "COM3" or "COM3:115200" (the number after the colon is the speed). */
 function openQuickSerial(text: string) {
   const m = text.trim().match(/^(COM\d{1,3})(?::(\d{3,7}))?$/i);
@@ -440,7 +546,7 @@ $("#quick").addEventListener("submit", (e) => {
   // session list opens it (its own protocol, port and login), not an SSH
   // login to a host of that name. Not for what reads as an address (a "@",
   // a port or scheme, an IPv4), which stays the picked protocol's.
-  if (!/[@:]/.test(typed) && !/^\d+(\.\d+){3}$/.test(typed)) {
+  if (!readsAsAddress(typed)) {
     const low = typed.toLowerCase();
     const saved = state.sessions.filter((x) => x.name.trim().toLowerCase() === low);
     if (saved.length === 1) {
@@ -448,6 +554,14 @@ $("#quick").addEventListener("submit", (e) => {
       quickTarget.value = "";
       return;
     }
+  }
+  // A command copied from a guide or a chat ("ssh -p 2222 admin@10.0.0.1",
+  // "telnet 10.0.0.1 2323"): read as the URL it stands for, what it asks
+  // that a quick connection does not do said (not a silent plain login).
+  const command = commandTarget(quickTarget.value);
+  if (command) {
+    quickTarget.value = command.text;
+    if (command.skipped.length) toast(`명령 중 빠른 연결에 쓰지 않은 부분: ${command.skipped.join(", ")}`, "info", 6000);
   }
   // A pasted URL's scheme ("telnet://10.0.0.1") says the protocol: the
   // picker follows it, so this and the next quick connection use it.
@@ -480,7 +594,10 @@ $("#quick").addEventListener("submit", (e) => {
   }
   const protocol = quickProto.value as Protocol;
   if (protocol === "serial") return void openQuickSerial(quickTarget.value);
-  const target = parseTarget(quickTarget.value);
+  // "host:1" with VNC picked: display 1, port 5901 (not port 1).
+  const vnc = protocol === "vnc" ? vncTarget(quickTarget.value) : null;
+  if (vnc?.display != null) toast(`VNC 디스플레이 :${vnc.display} → 포트 ${vnc.port}`, "info", 4000);
+  const target = vnc ?? parseTarget(quickTarget.value);
   if (!target) {
     // A subnet typed here ("10.0.0.0/24", "10.0.0.0 255.255.255.0"): the IP
     // scan with it filled in (run with its own button), or the subnet
@@ -515,21 +632,28 @@ document.querySelectorAll<HTMLElement>("[data-layout]").forEach((b) =>
 $("#btn-broadcast").addEventListener("click", () => {
   ws.toggleBroadcast();
   const n = ws.broadcastTargets().length;
+  // Tabs set aside beforehand: counted apart, not "only one terminal" when two are open.
+  const out = ws.broadcastLeftOut();
   toast(
     !ws.broadcast
       ? "동시 입력을 껐습니다"
-      : n > 1
-        ? `동시 입력을 켰습니다. 연결된 터미널 ${n}개 중 같은 단계(셸 프롬프트, 로그인 질문 등)에 있는 탭에 같은 입력이 들어갑니다. 받는 탭은 이름 앞에 동시 입력 표시가 붙고, 탭을 오른쪽 클릭해 뺄 수 있습니다.`
-        : n === 1
-          ? "동시 입력을 켰습니다. 지금은 연결된 터미널이 하나라서 전달할 곳이 없습니다. 터미널을 더 열면 함께 입력됩니다."
-          : "동시 입력을 켰습니다. 지금은 연결된 터미널이 없습니다. 터미널을 두 개 이상 열면 함께 입력됩니다.",
+      : n > 1 && out
+        ? `동시 입력을 켰습니다. 터미널 ${n}개 중 같은 단계(셸 프롬프트, 로그인 질문 등)에 있는 탭에 같은 입력이 들어갑니다. 미리 뺀 탭 ${out}개는 받지 않습니다.`
+        : n > 1
+          ? `동시 입력을 켰습니다. 연결된 터미널 ${n}개 중 같은 단계(셸 프롬프트, 로그인 질문 등)에 있는 탭에 같은 입력이 들어갑니다. 받는 탭은 이름 앞에 동시 입력 표시가 붙고, 탭을 오른쪽 클릭해 뺄 수 있습니다.`
+          : out
+            ? `동시 입력을 켰습니다. 연결된 터미널 ${out}개를 동시 입력에서 빼 두어서 지금은 함께 입력되는 탭이 없습니다.`
+            : n === 1
+              ? "동시 입력을 켰습니다. 지금은 연결된 터미널이 하나라서 전달할 곳이 없습니다. 터미널을 더 열면 함께 입력됩니다."
+              : "동시 입력을 켰습니다. 지금은 연결된 터미널이 없습니다. 터미널을 두 개 이상 열면 함께 입력됩니다.",
     ws.broadcast ? "warn" : "info",
     5000,
   );
 });
 $("#btn-vault").addEventListener("click", () => openVault());
-$("#btn-server").addEventListener("click", (e) => {
-  const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+/** The file servers and Syslog, under `at` (the toolbar's button, the home screen's card). */
+function serverMenu(at: HTMLElement) {
+  const r = at.getBoundingClientRect();
   const on = (k: "tftp" | "http") => (fileServers.status(k) ? "실행 중" : "");
   contextMenu(r.left, r.bottom + 4, [
     { label: "FTP 서버", icon: "Server", hint: ftpServer.status ? "실행 중" : "", action: () => openFtpServer() },
@@ -538,16 +662,23 @@ $("#btn-server").addEventListener("click", (e) => {
     "-",
     { label: "Syslog 수신", icon: "ScrollText", hint: syslog.status ? "실행 중" : "장비 로그 받기", action: () => openSyslog() },
   ]);
-});
+}
+$("#btn-server").addEventListener("click", (e) => serverMenu(e.currentTarget as HTMLElement));
 $("#btn-lock").addEventListener("click", () => lockNow());
 appLock.onChange(() => ($("#btn-lock").hidden = !appLock.enabled));
+/** The device of the tab in front, offered in the network tools (is it answering,
+ * which ports are open): the usual question when they are opened from a tab. */
+const tabHost = () => {
+  const s = ws.activeTab?.session;
+  return s && s.protocol !== "serial" ? s.host.trim() : "";
+};
 $("#btn-tools").addEventListener("click", (e) => {
   const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
   const lastWatch = lastWatchList();
   contextMenu(r.left, r.bottom + 4, [
-    { label: "SSH 터널", icon: "Waypoints", hint: "포트 포워딩", action: () => openTunnelManager() },
-    { label: "네트워크 도구", icon: "Activity", hint: "ping · 포트 · DNS", action: () => openNetworkTools() },
-    { label: "서브넷 계산", icon: "Network", action: () => openNetworkTools("", "subnet") },
+    { label: "SSH 터널", icon: "Waypoints", hint: "포트 포워딩", action: () => openTunnelManager(newSshForTunnel) },
+    { label: "네트워크 도구", icon: "Activity", hint: "ping · 경로 추적 · 포트 · DNS", action: () => openNetworkTools(tabHost()) },
+    { label: "서브넷 계산", icon: "Network", hint: "마스크·주소 범위", action: () => openNetworkTools("", "subnet") },
     // The devices watched last time, watched again (a daily check of the same ones).
     ...(lastWatch.length ? ["-" as const, { label: "여러 장비 지켜보기", icon: "Radar", hint: `지난 목록 ${lastWatch.length}대`, action: () => openMultiWatch(lastWatch, undefined, true) }] : []),
   ]);
@@ -555,16 +686,38 @@ $("#btn-tools").addEventListener("click", (e) => {
 $("#btn-settings").addEventListener("click", () => openSettings());
 
 // ---- status bar ----------------------------------------------------------------------
+/** The broadcast button's tooltip last set: changed only when broadcast is turned on or off. */
+let broadcastTipOn: boolean | null = null;
+
+/** While broadcast is on: how many tabs it reaches (their names on hover), and a click turns it off. */
+function broadcastBadge(): string {
+  if (!ws.broadcast) return "";
+  const targets = ws.broadcastTargets();
+  const names = targets.map((t) => userText(t.label || t.view.title())).join(", ");
+  const tip = targets.length ? `누르면 동시 입력을 끕니다\n함께 입력되는 탭: ${names}` : "누르면 동시 입력을 끕니다";
+  return `<button class="sb-warn sb-broadcast" data-broadcast title="${esc(tip)}">${icon("Radio", 13)}${esc(`동시 입력 켜짐 · ${targets.length}개 탭에 입력`)}</button>`;
+}
+
 function renderStatus() {
   const bar = $("#statusbar");
   document.querySelectorAll<HTMLElement>("[data-layout]").forEach((b) => setPressed(b, b.dataset.layout === ws.layout));
   setPressed($("#btn-broadcast"), ws.broadcast);
+  if (broadcastTipOn !== ws.broadcast) {
+    broadcastTipOn = ws.broadcast;
+    $("#btn-broadcast").title = ws.broadcast
+      ? "동시 입력 켜짐: 누르면 끕니다. 받는 탭은 이름 앞에 동시 입력 표시가 붙고, 탭을 오른쪽 클릭해 \"동시 입력에서 빼기\"로 뺄 수 있습니다"
+      : "켜면 지금 탭에 입력하는 내용이 연결된 다른 터미널 탭에도 함께 들어갑니다 (셸 프롬프트·로그인 질문처럼 같은 단계에 있는 탭에만). 탭을 오른쪽 클릭해 \"동시 입력에서 빼기\"로 뺄 수 있습니다";
+  }
   const tab = ws.activeTab;
   $("#btn-server").classList.toggle("live", !!ftpServer.status || !!fileServers.status("tftp") || !!fileServers.status("http") || !!syslog.status);
+  // A tunnel started from the manager and left open: its port listens on this PC.
+  const tunnels = openTunnelCount();
+  $("#btn-tools").classList.toggle("live", tunnels > 0);
+  const tunnelBadge = tunnels ? `<button class="sb-server" data-tunnels title="실행 중인 SSH 터널 · 누르면 SSH 터널 관리자를 엽니다">${icon("Waypoints", 13)}${esc(`SSH 터널 ${tunnels}개`)}</button>` : "";
   // Devices that sent an alert or stopped answering, while their tabs are not in front.
   const alertCount = deviceAlertList().length;
   const alerts = alertCount ? `<button class="sb-alerts" data-alerts title="주의가 필요한 장비">${icon("TriangleAlert", 13)}${esc(`주의 ${alertCount}개`)}</button>` : "";
-  const right = `${alerts}${ftpServerBadge()}${fileServerBadges()}${syslogBadge()}${ws.broadcast ? `<span class="sb-warn">${icon("Radio", 13)}동시 입력 켜짐</span>` : ""}
+  const right = `${alerts}${tunnelBadge}${ftpServerBadge()}${fileServerBadges()}${syslogBadge()}${broadcastBadge()}
     ${ws.tabs.length ? `<button class="sb-tabs" data-tabs title="${esc(withKey("열린 탭 찾기", "app.commandPalette"))}">탭 ${ws.tabs.length}개</button>` : `<span>탭 0개</span>`}${updateBadge()}`;
   if (!tab) {
     setStatus(bar, `<div class="sb-left"><span class="sb-dot idle"></span><span>준비됨 · 저장된 세션 ${state.sessions.length}개</span></div><div class="sb-right">${right}</div>`);
@@ -574,12 +727,18 @@ function renderStatus() {
   const p = PROTOCOLS[st.protocol];
   setStatus(bar, `<div class="sb-left">
       <span class="sb-dot ${st.state}"></span>
-      <b style="color:${p.color}">${p.label}</b><button class="sb-tabs" data-endpoint title="클릭하면 주소를 복사합니다"><span data-i18n-skip>${esc(st.endpoint)}</span></button>
-      <span class="muted">${st.stateText ?? STATE_TEXT[st.state]}</span>
+      <b style="color:${p.color}">${p.label}</b>${isProduction(tab.session) ? `<span class="sb-prod" title="이 세션을 운영 서버로 표시했습니다 (세션 편집 창에서 바꿉니다)">${icon("ShieldAlert", 13)}운영 서버</span>` : ""}<button class="sb-tabs" data-endpoint title="클릭하면 주소를 복사합니다"><span data-i18n-skip>${esc(st.endpoint)}</span></button>
       ${
-        // How long it has been connected (a device's idle timeout, a work window), to the minute.
+        // When it ended, and how long it had been connected, while it stays closed.
+        tab.ended && !st.stateText && endedText(tab)
+          ? `<span class="muted" title="${esc(`${clockAt(tab.ended.from)}~${clockAt(tab.ended.at)} 연결 (${elapsedText(Math.max(1, tab.ended.at - tab.ended.from))})`)}">${endedText(tab)}</span>`
+          : `<span class="muted">${st.stateText ?? STATE_TEXT[st.state]}</span>`
+      }
+      ${
+        // How long it has been connected (a device's idle timeout, a work window), to the minute;
+        // "1분 미만" from the first moment (elapsedText says 0 ms as "0분", for none at all).
         st.state === "connected" && tab.connectedAt && !st.stateText
-          ? `<span class="muted sb-since" title="${esc(`${clockAt(tab.connectedAt)}부터 연결됨`)}">${elapsedText(Date.now() - tab.connectedAt)}</span>`
+          ? `<span class="muted sb-since" title="${esc(`${clockAt(tab.connectedAt)}부터 연결됨`)}">${elapsedText(Math.max(1, Date.now() - tab.connectedAt))}</span>`
           : ""
       }
       ${
@@ -590,7 +749,12 @@ function renderStatus() {
             : `<span class="muted"${st.detailTip ? ` title="${esc(st.detailTip)}"` : ""}>${esc(st.detail)}</span>`
       }
       ${st.logPath ? `<button class="sb-log" title="${esc(userText(st.logPath))}">${icon("ScrollText", 13)}로그 기록 중</button>` : ""}
-      ${st.device ? `<span class="sb-device" title="${esc(`자동으로 인식한 장비: ${userText(st.device)}`)}">${icon("Server", 13)}<span data-i18n-skip>${esc(st.device)}</span></span>` : ""}
+      ${
+        // Its host name first, what it is (a long OS name) after: narrowed, the name that tells two tabs apart stays.
+        st.device
+          ? `<span class="sb-device" title="${esc(`자동으로 인식한 장비: ${userText([st.device.what, st.device.name].filter(Boolean).join(" · "))}`)}">${icon("Server", 13)}${st.device.name ? `<span class="sb-dev-name" data-i18n-skip>${esc(st.device.name)}</span>` : ""}<span class="sb-dev-what" data-i18n-skip>${st.device.name ? "&nbsp;· " : ""}${esc(st.device.what)}</span></span>`
+          : ""
+      }
       ${monitorChip(st.monitor)}
     </div><div class="sb-right">${right}</div>`);
 }
@@ -620,6 +784,8 @@ $("#statusbar").addEventListener("click", (e) => {
   } else if (target.closest("[data-monitor]")) tab?.view.monitorAction?.();
   // The tab count opens the command palette, which lists the open tabs.
   else if (target.closest("[data-tabs]")) GLOBAL_ACTIONS["app.commandPalette"]();
+  // Broadcast turned off where it says it is on (with the same word as the button's).
+  else if (target.closest("[data-broadcast]")) $("#btn-broadcast").click();
   // The address shown, copied as the tab menu's "주소 복사" copies it.
   else if (target.closest("[data-endpoint]")) {
     if (tab) void copyAddresses([tab.session]);
@@ -628,7 +794,8 @@ $("#statusbar").addEventListener("click", (e) => {
   // connection's in the one that saves it as a session, as the tab menu has it).
   else if (target.closest("[data-edit-detail]")) {
     const saved = tab && state.sessions.find((s) => s.id === tab.session.id);
-    if (saved && tab)
+    const edit = () =>
+      saved && tab &&
       void editSession(saved, {}, "opt.baud").then((res) => {
         if (!res) return;
         // "저장 후 연결": this tab again, on the new settings (it holds the
@@ -636,12 +803,42 @@ $("#statusbar").addEventListener("click", (e) => {
         if (res.connect) void (ws.tabs.includes(tab) && tab.view.reconnect?.());
         else offerReconnect(saved, res.session);
       });
+    if (saved && tab) serialSpeedMenu(target.closest<HTMLElement>("[data-edit-detail]")!, saved, tab, edit);
     else if (tab) ws.saveAsHandler?.({ ...tab.session, name: tab.label || tab.session.name });
   }
   else if (target.closest("[data-check-update]")) void checkForUpdate(true);
   else if (target.closest("[data-update]")) installUpdate(ws.tabs.filter((t) => t.view.state === "connected").length);
   else if (target.closest("[data-alerts]")) alertsMenu(target.closest<HTMLElement>("[data-alerts]")!);
 });
+
+/** Garbage on a console is most often a speed the device does not use: the
+ * status bar's "9600 8N1" offers the speeds, one click from the port opened
+ * again at another (saved to the session, so the next connection uses it too),
+ * and the session editor for the rest of the line's settings. */
+function serialSpeedMenu(btn: HTMLElement, saved: Session, tab: NonNullable<typeof ws.activeTab>, edit: () => void) {
+  const r = btn.getBoundingClientRect();
+  const now = serialSettings(saved.options).baud;
+  const rates = BAUD_RATES.includes(now) ? BAUD_RATES : [...BAUD_RATES, now].sort((a, b) => a - b);
+  const speeds: MenuItem[] = rates.map((baud) => ({
+    label: String(baud),
+    userLabel: true,
+    checked: baud === now,
+    hint: baud === 9600 ? "대부분의 장비 콘솔" : baud === 115200 ? "리눅스 보드·최신 장비" : undefined,
+    action: () => {
+      if (baud === now) return;
+      void patchSession(saved.id, {}, { baud }).then(() => {
+        // The tab holds the COM port: it opens it again (a second tab could not).
+        if (ws.tabs.includes(tab)) void tab.view.reconnect?.();
+      });
+    },
+  }));
+  contextMenu(r.left, r.top, [
+    { label: "통신 속도 (baud) · 고르면 포트를 다시 엽니다", heading: true },
+    ...speeds,
+    "-",
+    { label: "다른 설정 바꾸기 (데이터 비트·패리티·흐름 제어)…", icon: "Pencil", action: edit },
+  ]);
+}
 
 /** The marked devices from the status bar (the first twenty): each to its open
  * tab, else its saved session (connected, as a click on it in the tree), else
@@ -744,8 +941,10 @@ ws.onChange(() => sidebar.setOpenTabs(ws.tabs.map((t) => ({ sessionId: t.session
 ftpServer.onChange(renderStatus);
 fileServers.onChange(renderStatus);
 syslog.onChange(renderStatus);
+onOpenTunnels(renderStatus);
 $("#statusbar").addEventListener("click", (e) => {
   const t = e.target as HTMLElement;
+  if (t.closest("[data-tunnels]")) openTunnelManager(newSshForTunnel);
   if (t.closest("[data-ftp-server]")) openFtpServer();
   const kind = t.closest<HTMLElement>("[data-file-server]")?.dataset.fileServer;
   if (kind === "tftp" || kind === "http") openFileServer(kind);
@@ -776,21 +975,11 @@ const GLOBAL_ACTIONS: Record<string, () => void | boolean> = {
       reopen: (s) => ws.reopenClosed(s),
       newSession: (defaults) => void edit(null, defaults),
       searchSettings: (q) => openSettings(undefined, q),
-      connectNow: (d) => {
-        const protocol = d.protocol ?? "ssh";
-        const s: Session = {
-          ...newSession(protocol),
-          id: `quick-${crypto.randomUUID()}`,
-          host: d.host ?? "",
-          port: d.port ?? PROTOCOLS[protocol].port,
-          username: d.username ?? "",
-        };
-        s.name = endpoint(s);
-        open(s);
-        rememberQuick(protocol, formatTarget({ username: s.username, host: s.host, port: d.port ?? null }));
-      },
-      netTools: (host) => openNetworkTools(host),
+      connectNow,
+      netTools: (host, run) => openNetworkTools(host, run?.tool ?? "ping", null, !!run, !!run?.continuous),
       subnetTools: (ip, prefix, tool) => openNetworkTools(ip, tool, prefix),
+      // The tab in front's device for a check of it; a scan starts from no address.
+      netTab: (tool) => openNetworkTools(tool === "sweep" ? "" : tabHost(), tool),
       snippets: (() => {
         const tab = ws.activeTab;
         const view = tab?.view;
@@ -804,18 +993,48 @@ const GLOBAL_ACTIONS: Record<string, () => void | boolean> = {
           },
         };
       })(),
+      terminal: (() => {
+        const tab = ws.activeTab;
+        const view = tab?.view;
+        if (!tab || !view?.paletteActions || !view.runAction) return undefined;
+        return {
+          tab: ws.tabTitles().get(tab.id) ?? view.title(),
+          actions: view.paletteActions(),
+          run: (id) => {
+            // Its keys and boxes (find, the timer's question) go where the
+            // terminal's focus is; the palette had it.
+            view.focus?.();
+            return view.runAction!(id);
+          },
+        };
+      })(),
     }),
   "app.quickConnect": () => quickTarget.focus(),
   "app.toggleSidebar": () => toggleSidebar(),
+  "app.fullscreen": () => toggleFullscreen(),
   "app.searchSessions": () => (ws.activeTab ? false : sidebar.focusSearch()),
   "app.settings": () => void openSettings(),
   "app.shortcuts": () => void import("./shortcuts").then((m) => m.openShortcuts()),
   "app.vault": () => void openVault(),
-  "app.clipboardHistory": () => void import("./clipHistory").then((m) => m.openClipboardHistory()),
-  "app.tunnels": () => openTunnelManager(),
+  "app.clipboardHistory": () => {
+    // Opened over a connected terminal: a pick goes into it too.
+    const tab = ws.activeTab;
+    const view = tab?.view;
+    const into =
+      tab && view?.pasteAsUser && view.state === "connected" ? { name: ws.tabTitles().get(tab.id) ?? view.title(), paste: (t: string) => view.pasteAsUser!(t) } : undefined;
+    void import("./clipHistory").then((m) => m.openClipboardHistory(into));
+  },
+  "app.tunnels": () => openTunnelManager(newSshForTunnel),
+  "app.knownHosts": () => openKnownHosts(),
   "app.snippets": () => void import("./snippets").then((m) => m.openSnippetManager()),
-  "app.netTools": () => openNetworkTools(),
+  "app.netTools": () => openNetworkTools(tabHost()),
   "app.subnet": () => openNetworkTools("", "subnet"),
+  "app.ftpServer": () => openFtpServer(),
+  "app.tftpServer": () => openFileServer("tftp"),
+  "app.httpServer": () => openFileServer("http"),
+  "app.syslog": () => openSyslog(),
+  "app.importExport": () => void sidebar.importExportMenu(),
+  "app.newFolder": () => void sidebar.newFolder(""),
   // A list of devices copied from a mail, a sheet or a ticket: its hosts
   // (as a terminal selection's: each once, no multicast, network or broadcast).
   "app.watchClipboard": () =>
@@ -826,7 +1045,7 @@ const GLOBAL_ACTIONS: Record<string, () => void | boolean> = {
       openMultiWatch(ips.map((ip) => ({ name: ip, host: ip })));
     }, (err) => void toast(errorText(err), "error")),
   "app.compare": () => void import("./diffView").then((m) => m.openDiffFromMenu()),
-  "app.connectHistory": () => void import("./connectHistoryView").then((m) => m.openConnectHistory(undefined, open)),
+  "app.connectHistory": () => void import("./connectHistoryView").then((m) => m.openConnectHistory(undefined, open, sessionTab)),
   "app.lock": () => (appLock.enabled ? void lockNow() : false),
   "app.checkUpdate": () => void checkForUpdate(true),
   "tab.next": () => ws.cycle(1),
@@ -842,6 +1061,10 @@ const GLOBAL_ACTIONS: Record<string, () => void | boolean> = {
     const t = ws.activeTab;
     if (!t) return false;
     void ws.closeOthers(t.id);
+  },
+  "tab.closeEnded": () => {
+    if (!ws.endedTabs().length) return void toast("연결이 끊긴 탭이 없습니다", "info", 2500);
+    void ws.closeEnded();
   },
   "tab.duplicate": () => {
     const t = ws.activeTab;
@@ -918,8 +1141,19 @@ if (isTauri) {
 }
 
 // ---- quitting with live connections ----------------------------------------------------
+/** The app is going away: its open connections end in their history, and the
+ * saved sessions open in tabs are kept for the home screen's "지난번 탭 다시
+ * 열기" (a file editor's tab and a quick connection's are not sessions to reopen). */
+function appEnding() {
+  ws.endAllHistory();
+  const saved = new Set(state.sessions.map((s) => s.id));
+  saveLastTabs(
+    ws.tabs.filter((t) => !t.view.noConnection && saved.has(t.session.id)).map((t) => t.session.id),
+    ws.layout,
+  );
+}
 // A page going away any other way (a reload) ends the connection history too.
-window.addEventListener("pagehide", () => ws.endAllHistory());
+window.addEventListener("pagehide", appEnding);
 if (isTauri) {
   import("@tauri-apps/api/window").then(({ getCurrentWindow }) => {
     const win = getCurrentWindow();
@@ -933,7 +1167,7 @@ if (isTauri) {
         const w = t.view.closeWarning?.();
         return w ? [`<li><b data-i18n-skip>${esc(ws.nameOf(t.view))}</b>: <span>${esc(w)}</span></li>`] : [];
       });
-      if (!work.length && (!live.length || !state.settings.confirmClose)) return void ws.endAllHistory();
+      if (!work.length && (!live.length || !state.settings.confirmClose)) return appEnding();
       event.preventDefault();
       const ok = await confirmDialog({
         title: "BananaConn 종료",
@@ -950,7 +1184,7 @@ if (isTauri) {
       });
       if (ok) {
         // Before dispose: the connections end because the app closes, not the remote end.
-        ws.endAllHistory();
+        appEnding();
         for (const t of [...ws.tabs]) t.view.dispose();
         await win.destroy();
       }

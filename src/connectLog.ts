@@ -6,9 +6,11 @@
 
 
 /** How a connection ended: the remote end or the user closed it, it broke
- * with an error, its tab was closed, the app was closed, it never connected,
- * or the app stopped without telling (a record from an earlier run left open). */
-export type ConnectEnd = "closed" | "error" | "tab" | "app" | "failed" | "unknown";
+ * with an error, it was started over ("다시 연결", by the user or by the app
+ * as an RDP resize does), its tab was closed, the app was closed, it never
+ * connected, or the app stopped without telling (a record from an earlier run
+ * left open). */
+export type ConnectEnd = "closed" | "error" | "reconnect" | "tab" | "app" | "failed" | "unknown";
 
 export interface ConnectRecord {
   /** When the connection was made (for "failed", when the attempt started). */
@@ -138,10 +140,24 @@ export function lastConnect(sessionId: string): ConnectRecord | undefined {
   return r && { ...r };
 }
 
-/** A session's records forgotten. */
-export function clearConnectHistory(sessionId: string) {
+/** A session's records forgotten; returns them, for "되돌리기". */
+export function clearConnectHistory(sessionId: string): ConnectRecord[] {
   const log = read();
-  if (!log[sessionId]) return;
+  const gone = log[sessionId];
+  if (!gone) return [];
   delete log[sessionId];
+  write(log);
+  return gone;
+}
+
+/** Records clearConnectHistory forgot, put back with any made since (a
+ * connection ended or begun meanwhile keeps its own), in the order of `at`
+ * and within the session's bound. */
+export function restoreConnectHistory(sessionId: string, records: ConnectRecord[]) {
+  if (!records.length) return;
+  const log = read();
+  const now = log[sessionId] ?? [];
+  const since = new Set(now.map((r) => r.at));
+  log[sessionId] = [...now, ...records.filter((r) => !since.has(r.at))].sort((a, b) => a.at - b.at).slice(-PER_SESSION);
   write(log);
 }

@@ -12,6 +12,7 @@ import { confirmDialog, confirmDiscard, errorText, esc, flagField, formValues, m
 import { userText } from "./i18n";
 import { forgetHostKey } from "./hostKeys";
 import { writeClipboard } from "./clipboard";
+import { WEB_PORTS } from "./wellKnownPorts";
 
 // ---- connecting through a gateway -----------------------------------------------------
 
@@ -191,8 +192,6 @@ export interface SavedTunnel {
 }
 
 const KEY = "bx.tunnels";
-/** Web ports a tunnel may lead to (a device's management page), by scheme. */
-const WEB_PORTS: Record<number, "http" | "https"> = { 80: "http", 8080: "http", 443: "https", 8443: "https" };
 
 /** A saved tunnel as stored or restored from a backup, or null when any
  * field is not what it must be (ports are whole numbers 1-65535). */
@@ -248,7 +247,54 @@ wireEvents();
 
 const validPort = (n: number) => Number.isInteger(n) && n >= 1 && n <= 65535;
 
-export function openTunnelManager() {
+/** Services a tunnel is often made for: name, the port it listens on, and a
+ * local port to suggest (10000 above it, or above 8000 for web ports). */
+const TUNNEL_PRESETS: [name: string, port: number, local: number][] = [
+  ["PostgreSQL", 5432, 15432],
+  ["MySQL", 3306, 13306],
+  ["SQL Server", 1433, 11433],
+  ["Oracle", 1521, 11521],
+  ["Redis", 6379, 16379],
+  ["RDP", 3389, 13389],
+  ["HTTP", 80, 18080],
+  ["HTTPS", 443, 18443],
+];
+
+/** `newSsh`: the session editor for a new SSH session (the app's own: one
+ * saved to connect also opens), resolving with the saved one; offered when
+ * there is no SSH session for a tunnel to go through. */
+/** The saved tunnels open now: a port forward left open once the manager is
+ * closed stays in sight (the status bar counts it, one click from the
+ * manager). Gateway and proxy forwards a tab keeps for itself are not counted. */
+let openSaved: string[] = [];
+let openSavedTimer = 0;
+const openSavedListeners = new Set<() => void>();
+export function onOpenTunnels(fn: () => void): void {
+  openSavedListeners.add(fn);
+  // Once, for tunnels open before this window was loaded (a reload).
+  if (openSavedListeners.size === 1) void api.tunnelList().then(noteOpenTunnels, () => {});
+}
+export function openTunnelCount(): number {
+  return openSaved.length;
+}
+/** Read from the open tunnels: the manager's own look every 2 s, and while
+ * any is open a slower one, so a tunnel whose gateway dropped is not counted
+ * for long with the manager closed. */
+function noteOpenTunnels(running: TunnelInfo[]) {
+  const saved = new Set(savedTunnels().map((t) => t.id));
+  const next = running.filter((r) => saved.has(r.id)).map((r) => r.id).sort();
+  if (next.join() !== openSaved.join()) {
+    openSaved = next;
+    openSavedListeners.forEach((fn) => fn());
+  }
+  if (openSaved.length && !openSavedTimer) openSavedTimer = window.setInterval(() => void api.tunnelList().then(noteOpenTunnels, () => {}), 30_000);
+  else if (!openSaved.length && openSavedTimer) {
+    clearInterval(openSavedTimer);
+    openSavedTimer = 0;
+  }
+}
+
+export function openTunnelManager(newSsh?: () => Promise<Session | null>) {
   let list = loadSaved();
   let running: TunnelInfo[] = [];
   const busy = new Set<string>();
@@ -263,6 +309,9 @@ export function openTunnelManager() {
         <div class="tunnel-list"></div>
         <form class="form tunnel-new" autocomplete="off">
           <h4 data-form-title>새 터널</h4>
+          <p class="tunnel-no-ssh muted small" data-no-ssh hidden>터널은 저장한 SSH 세션의 서버를 거쳐 갑니다. 아직 SSH 세션이 없습니다.
+            <button type="button" class="btn btn-sm" data-new-ssh>${icon("Plus", 13)}새 SSH 세션 만들기…</button></p>
+          <div class="tunnel-presets" data-presets><span class="muted small">자주 쓰는 대상:</span>${TUNNEL_PRESETS.map(([name, port, local], i) => `<button type="button" class="btn btn-sm" data-preset="${i}" title="대상 포트 ${port}, 내 PC 포트 ${local}부터">${esc(name)}</button>`).join("")}</div>
           <div class="tunnel-grid">
             <label class="field"><span>이름</span><input name="name" placeholder="사내 DB" spellcheck="false"/></label>
             <label class="field"><span>SSH 서버</span><select name="gateway"></select></label>
@@ -284,13 +333,20 @@ export function openTunnelManager() {
   // Only sessions a tunnel can log in to directly: one through a jump host or
   // another gateway was offered too, and then failed at every start.
   const sshSessions = () => state.sessions.filter(canBeGateway);
-  form.querySelector<HTMLSelectElement>("[name=gateway]")!.innerHTML = sshSessions().length
-    ? sshSessions()
-        .map((s) => `<option value="${esc(s.id)}" data-i18n-skip>${esc(s.name)} · ${esc(endpoint(s))}</option>`)
-        .join("")
-    : `<option value="">저장된 SSH 세션이 없습니다</option>`;
+  const noSsh = form.querySelector<HTMLElement>("[data-no-ssh]")!;
+  /** The SSH server choices; `pick`: one to choose (just saved). */
+  const fillGateways = (pick?: string) => {
+    const list = sshSessions();
+    const select = form.querySelector<HTMLSelectElement>("[name=gateway]")!;
+    select.innerHTML = list.length
+      ? list.map((s) => `<option value="${esc(s.id)}" data-i18n-skip>${esc(s.name)} · ${esc(endpoint(s))}</option>`).join("")
+      : `<option value="">저장된 SSH 세션이 없습니다</option>`;
+    if (pick && list.some((s) => s.id === pick)) select.value = pick;
+    noSsh.hidden = list.length > 0 || !newSsh;
+  };
+  fillGateways();
   /** The new-tunnel form as it starts (and as "추가" leaves it). */
-  const formEmpty = formValues(form);
+  let formEmpty = formValues(form);
   /** The saved tunnel the form is changing (its id kept, so a running one is
    * still known by it), and the form as it was filled: closing asks only
    * when something was changed. Null: the form adds a new one. */
@@ -318,6 +374,22 @@ export function openTunnelManager() {
   };
   form.addEventListener("input", drawRoute);
   form.addEventListener("change", drawRoute);
+  // A common service: its port, a local port beside it not taken by another
+  // tunnel, and its name when none is typed. The host stays the user's.
+  form.querySelector("[data-presets]")!.addEventListener("click", (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>("[data-preset]");
+    const preset = b && TUNNEL_PRESETS[Number(b.dataset.preset)];
+    if (!preset) return;
+    const [name, port, local] = preset;
+    const taken = new Set(list.filter((x) => x.id !== editing?.id).map((x) => x.localPort));
+    let free = local;
+    while (taken.has(free) && free < 65535) free++;
+    field("targetPort").value = String(port);
+    field("localPort").value = String(free);
+    if (!field("name").value.trim()) field("name").value = name;
+    drawRoute();
+    if (!field("targetHost").value.trim()) field("targetHost").focus();
+  });
   const setEditing = (t: SavedTunnel | null) => {
     form.reset();
     cloned = null;
@@ -338,9 +410,21 @@ export function openTunnelManager() {
     if (t) field("localPort").focus();
   };
   cancelBtn.addEventListener("click", () => setEditing(null));
+  form.querySelector("[data-new-ssh]")!.addEventListener("click", async () => {
+    const saved = await newSsh?.();
+    if (!saved || !m.root.isConnected) return;
+    // Nothing typed yet: the form with the new server is the one to compare
+    // with on closing (not a change that asks before it is dropped).
+    const wasUntouched = untouched();
+    fillGateways(saved.id);
+    if (wasUntouched && !editing && cloned === null) formEmpty = formValues(form);
+    drawRoute();
+    (sshSessions().some((s) => s.id === saved.id) ? field("localPort") : field("gateway")).focus();
+  });
 
   const refresh = async () => {
     running = await api.tunnelList().catch(() => []);
+    noteOpenTunnels(running);
     render();
   };
 
@@ -360,7 +444,7 @@ export function openTunnelManager() {
       const r = running.find((x) => x.id === t.id);
       const gw = state.sessions.find((s) => s.id === t.gatewayId);
       const html = `<div class="tunnel-row${r ? " on" : ""}${editing?.id === t.id ? " editing" : ""}" data-id="${esc(t.id)}">
-          <span class="sb-dot ${r ? "connected" : "idle"}"></span>
+          <span class="sb-dot ${r ? "connected" : "idle"}" title="${r ? "실행 중" : "중지됨"}"></span>
           <div class="tunnel-main"><b data-i18n-skip>${esc(t.name || `${t.targetHost}:${t.targetPort}`)}</b>
             <span class="mono small"><button type="button" class="tunnel-local" data-copy-local title="주소 복사"><span data-i18n-skip>127.0.0.1:${esc(String(t.localPort))}</span></button><span data-i18n-skip> → ${esc(t.targetHost)}:${esc(String(t.targetPort))}</span></span>
             <span class="muted small">${
@@ -378,7 +462,8 @@ export function openTunnelManager() {
           <button class="tool" data-edit title="${r ? "수정 (실행 중에는 먼저 중지하세요)" : "수정"}" ${r || busy.has(t.id) ? "disabled" : ""}>${icon("Pencil", 14)}</button>
           <button class="tool" data-del title="${r ? "삭제 (실행 중에는 먼저 중지하세요)" : "삭제"}" ${r || busy.has(t.id) ? "disabled" : ""}>${icon("Trash2", 14)}</button>
         </div>`;
-      return { id: t.id, html, stats: r ? ` · 연결 ${r.active}개 / 누적 ${r.total}` : "" };
+      // Said in words as well as by the dot's colour: a stopped one too.
+      return { id: t.id, html, stats: r ? ` · 연결 ${r.active}개 / 누적 ${r.total}` : " · 중지됨" };
     });
     let els = [...listEl.querySelectorAll<HTMLElement>(".tunnel-row")];
     if (els.length !== rows.length || els.some((el, i) => el.dataset.id !== rows[i].id)) {

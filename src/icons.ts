@@ -3,6 +3,7 @@
 
 import {
   TextCursorInput,
+  SquareDashed,
   Undo2,
   Ellipsis,
   Volume2,
@@ -126,12 +127,14 @@ import {
   Users,
   Gauge,
   SearchCode,
+  Fullscreen,
+  Minimize2,
 } from "lucide";
 
 type IconNode = Parameters<typeof createElement>[0];
 
 const ICONS: Record<string, IconNode> = {
-  Camera, Paperclip, ScanEye, Pin, PinOff, History, Palette,
+  Camera, Paperclip, ScanEye, Pin, PinOff, History, Palette, Fullscreen, Minimize2,
   Ban, Bell, BellOff, Bot, Brain, ClipboardList, FileSearch, LoaderCircle, MessageSquarePlus, Power, Send, User, WandSparkles,
   CircleHelp,
   ClipboardPaste,
@@ -141,7 +144,7 @@ const ICONS: Record<string, IconNode> = {
   LayoutGrid, Lock, Maximize2, Minus, Monitor, PanelLeft, Pencil, Play, Plus, Radar, Radio, RefreshCw, Repeat, RotateCcw, RotateCw, Rows2, Save,
   ScreenShare, ScrollText, Search, Server, Settings, ShieldAlert, ShieldCheck, Sparkles, Square, SquareTerminal, StickyNote, Star, Table,
   Trash2, TriangleAlert, Unlink, Upload, WifiOff, X, ZoomIn, ZoomOut,
-  Activity, Braces, Timer, TimerOff, Circle, CircleStop, Clock, FilePlus, FileText, Globe, ListFilter, Highlighter, LockKeyhole, Network, PanelRight, Unplug, Usb, Waypoints, WrapText, Zap, Pilcrow, Users, TextCursorInput, Undo2, Ellipsis, Volume2, ChevronsDown, Gauge, SearchCode,
+  Activity, Braces, Timer, TimerOff, Circle, CircleStop, Clock, FilePlus, FileText, Globe, ListFilter, Highlighter, LockKeyhole, Network, PanelRight, Unplug, Usb, Waypoints, WrapText, Zap, Pilcrow, Users, TextCursorInput, SquareDashed, Undo2, Ellipsis, Volume2, ChevronsDown, Gauge, SearchCode,
 };
 
 const cache = new Map<string, string>();

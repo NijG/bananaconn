@@ -8,9 +8,24 @@ import { ACTIONS, bindings, SNIPPET_PREFIX } from "./keymap";
 import { state, updateSettings, type Snippet } from "./store";
 import { TERM_THEMES } from "./themes";
 import { deviceAlert, deviceAlertAt } from "./deviceAlerts";
-import { esc, markTerms, matchesTerms, searchTerms } from "./ui";
-import { tr } from "./i18n";
+import { esc, markTerms, matchesTerms, searchTerms, toast } from "./ui";
+import { language, LANGUAGES, tr, userText } from "./i18n";
+import { otherKeyboard } from "./hangulKeys";
 import { parseSubnetInput, subnetMatcher } from "./ipLinks";
+
+/** The network tools a typed command starts. */
+type NetCommandTool = "ping" | "trace" | "dns";
+/** Commands as typed at a Windows or Unix prompt, and the tool each is. */
+const NET_COMMANDS = new Map<string, NetCommandTool>([["ping", "ping"], ["tracert", "trace"], ["traceroute", "trace"], ["nslookup", "dns"], ["dig", "dns"]]);
+/** The network tools' own tabs, each found by its name and the words for it
+ * ("dns", "경로", "port"…): the tool command alone opens at Ping. */
+type NetTab = "trace" | "ports" | "dns" | "sweep";
+const NET_TABS: [NetTab, string, string, string][] = [
+  ["trace", "경로 추적", "Waypoints", "traceroute tracert route hop 경로 추적 라우트"],
+  ["ports", "포트 확인", "Unplug", "port tcp 포트 열림 열렸 확인 telnet"],
+  ["dns", "DNS 조회", "Globe", "dns nslookup dig 도메인 조회 이름"],
+  ["sweep", "IP 스캔", "Radar", "ip scan sweep 스캔 살아 있는 주소 찾기"],
+];
 
 interface Item {
   label: string;
@@ -50,13 +65,20 @@ export function openCommandPalette(opts: {
   /** The same address connected to at once, as the quick connect bar does
    * (nothing saved; the bar remembers it as typed). */
   connectNow?: (defaults: Partial<Session>) => void;
-  netTools?: (host: string) => void;
+  /** `run`: that tool started on it at once ("ping 10.0.0.1" typed as a command). */
+  netTools?: (host: string, run?: { tool: NetCommandTool; continuous: boolean }) => void;
   /** A subnet typed into the palette ("10.0.0.0/24"): the network tools'
    * IP scan or subnet calculator with it filled in (a scan runs with its own button). */
   subnetTools?: (ip: string, prefix: number, tool: "sweep" | "subnet") => void;
+  /** A network tool's tab opened (nothing run), found by its name. */
+  netTab?: (tool: NetTab) => void;
   /** The tab in front takes snippets (a terminal): searched snippets and
    * macros are sent to it, `tab` named on each. */
   snippets?: { tab: string; send: (s: Snippet) => void };
+  /** The terminal in front: its own commands (keymap.ts, terminal scope)
+   * that apply there, found by a search, `tab` named on each. `run` is false
+   * when the command does not apply now. */
+  terminal?: { tab: string; actions: string[]; run: (id: string) => boolean };
   /** The words typed, looked for among the settings (the palette lists no
    * setting by its name: "글꼴", "자동 잠금"…). */
   searchSettings?: (query: string) => void;
@@ -125,7 +147,31 @@ export function openCommandPalette(opts: {
     const label = tr(a.label);
     // Listed under "앱 명령": a line under it only when it says more.
     const sub = a.note ? tr(a.note) : "";
-    items.push({ label, sub, icon: "Zap", keys: bindings(a.id), hay: `${label} ${a.label} ${a.note ?? ""} 명령 ${tr("명령")} ${commandsWord}`.toLowerCase(), run: () => opts.runAction(a.id), group: commandsWord });
+    items.push({ label, sub, icon: a.icon ?? "Zap", keys: bindings(a.id), hay: `${label} ${a.label} ${a.note ?? ""} ${a.words ?? ""} 명령 ${tr("명령")} ${commandsWord}`.toLowerCase(), run: () => opts.runAction(a.id), group: commandsWord });
+  }
+  // The terminal in front: its commands (output to a file, compare runs, the
+  // timer, text size…), otherwise only in its menus and keys; only when
+  // searched for, so the list shown before typing stays as it is.
+  if (opts.terminal) {
+    const { tab, actions, run } = opts.terminal;
+    const group = tr("이 터미널");
+    for (const id of actions) {
+      const a = ACTIONS.find((x) => x.id === id);
+      if (!a) continue;
+      const label = tr(a.label);
+      items.push({
+        label,
+        sub: [a.note ? tr(a.note) : "", tab].filter(Boolean).join(" · "),
+        icon: a.icon ?? "SquareTerminal",
+        keys: bindings(a.id),
+        hay: `${label} ${a.label} ${a.note ?? ""} ${a.note ? tr(a.note) : ""} ${a.words ?? ""} 터미널 ${tr("터미널")} ${group}`.toLowerCase(),
+        run: () => {
+          if (!run(id)) toast("지금은 쓸 수 없는 명령입니다", "info", 2500);
+        },
+        searchedOnly: true,
+        group,
+      });
+    }
   }
   // Snippets and macros for the terminal in front, found by name or group
   // ("스니펫", "snippet" lists them all); only when searched for. Their
@@ -165,6 +211,40 @@ export function openCommandPalette(opts: {
       group: themeWord,
     });
   }
+  // The screen languages, each named in itself and applied at once: someone
+  // who finds the app in a language they do not read types "English",
+  // "language", "日本語"… Only when searched for, the one shown marked.
+  const langWord = tr("화면 언어");
+  for (const [code, name] of LANGUAGES) {
+    const current = language() === code;
+    items.push({
+      label: `${langWord}: ${name}`,
+      sub: current ? tr("지금 쓰는 언어") : "",
+      icon: current ? "Check" : "Globe",
+      keys: [],
+      hay: `${langWord} 화면 언어 language langue sprache idioma 言語 语言 語言 ngôn ngữ ${name} ${code}`.toLowerCase(),
+      run: () => updateSettings({ uiLanguage: code }),
+      searchedOnly: true,
+      group: langWord,
+    });
+  }
+
+  // Each network tool by its name, its tab opened: "dns" or "경로 추적"
+  // finds the tool itself, not only the window opening at Ping. Only when searched for.
+  if (opts.netTab) {
+    const netWord = tr("네트워크 도구");
+    for (const [tool, label, icon, words] of NET_TABS)
+      items.push({
+        label: `${netWord}: ${tr(label)}`,
+        sub: "",
+        icon,
+        keys: [],
+        hay: `${netWord} 네트워크 도구 network tools ${label} ${tr(label)} ${words}`.toLowerCase(),
+        run: () => opts.netTab!(tool),
+        searchedOnly: true,
+        group: netWord,
+      });
+  }
 
   const root = document.createElement("div");
   root.className = "cmdk-backdrop";
@@ -200,6 +280,24 @@ export function openCommandPalette(opts: {
     ];
   };
 
+  /** A network command typed as at a prompt ("ping 10.0.0.1", "tracert sw1",
+   * "nslookup example.com"): that tool, started on the host. "-t" pings until stopped. */
+  const forCommand = (q: string): Item[] => {
+    const m = /^(\S+)\s+(.+)$/.exec(q);
+    const tool = m ? NET_COMMANDS.get(m[1].toLowerCase()) : undefined;
+    if (!m || !tool || !opts.netTools) return [];
+    const args = m[2].split(/\s+/);
+    const continuous = tool === "ping" && args.some((a) => /^[-/]t$/i.test(a));
+    // The host: the first word not a switch ("-n 4" takes the 4 as a count, not a host;
+    // dig's "@server" and "+short" are not it either).
+    const words = args.filter((a, i) => !/^[-/+@]/.test(a) && !(i > 0 && /^[-/]/.test(args[i - 1]) && /^\d+$/.test(a)));
+    const host = words[0]?.replace(/^\[(.*)\]$/, "$1");
+    if (!host || !/^[\w.:%-]+$/.test(host)) return [];
+    const label = tool === "trace" ? tr("경로 추적") : tool === "dns" ? tr("DNS 조회") : continuous ? tr("Ping 계속 보내기") : tr("Ping 보내기");
+    const run = { tool, continuous };
+    return [{ label, sub: host, icon: tool === "trace" ? "Waypoints" : tool === "dns" ? "Globe" : "Activity", keys: [], hay: "", run: () => opts.netTools!(host, run), group: tr("입력한 명령으로") }];
+  };
+
   /** What can be done with the query when it is a subnet: scan it (what the
    * scan takes, /22 to /32) or work it out. */
   const forSubnet = (q: string): Item[] => {
@@ -217,8 +315,11 @@ export function openCommandPalette(opts: {
   /** How many sessions and commands the query matched (not counting what
    * is offered for it: an address's new session, the settings search). */
   let hits = 0;
+  /** What was searched instead of the typed text: the same keys with 한/영 the other way. */
+  let switched: string | null = null;
   const matches = (q: string): Item[] => {
     hits = 0;
+    switched = null;
     if (!q) {
       let n = 0;
       return items.filter((it) => !it.searchedOnly && (it.group !== sessionsWord || n++ < RECENT));
@@ -226,14 +327,25 @@ export function openCommandPalette(opts: {
     const terms = searchTerms(q);
     // A subnet ("10.0.0.0/24") also finds what is in it, as the session list's search does.
     const inSubnet = subnetMatcher(q);
-    const typed = [...forAddress(q), ...forSubnet(q)];
-    const found = items.filter((it) => matchesTerms(it.hay, terms) || (inSubnet !== null && it.host !== undefined && inSubnet(it.host))).slice(0, 50);
+    const command = forCommand(q);
+    const typed = command.length ? command : [...forAddress(q), ...forSubnet(q)];
+    let found = items.filter((it) => matchesTerms(it.hay, terms) || (inSubnet !== null && it.host !== undefined && inSubnet(it.host))).slice(0, 50);
+    // Nothing for "ㅈ듀" or "tjfwjd": "web" or "설정" typed with 한/영 the other way.
+    const other = found.length ? null : otherKeyboard(q);
+    if (other) {
+      const otherTerms = searchTerms(other);
+      const again = items.filter((it) => matchesTerms(it.hay, otherTerms)).slice(0, 50);
+      if (again.length) {
+        found = again;
+        switched = other;
+      }
+    }
     hits = found.length;
     return [
       ...found,
       ...typed,
       // Last, for words (not an address): the same words among the settings.
-      ...(!typed.length && opts.searchSettings ? [{ label: tr("설정에서 찾기"), sub: q, icon: "Settings", keys: [], hay: "", run: () => opts.searchSettings!(q), group: tr("설정") }] : []),
+      ...(!typed.length && opts.searchSettings ? [{ label: tr("설정에서 찾기"), sub: switched ?? q, icon: "Settings", keys: [], hay: "", run: () => opts.searchSettings!(switched ?? q), group: tr("설정") }] : []),
     ];
   };
 
@@ -243,7 +355,7 @@ export function openCommandPalette(opts: {
   const render = () => {
     const q = input.value.trim();
     shown = matches(q);
-    const terms = searchTerms(q);
+    const terms = searchTerms(switched ?? q);
     if (sel >= shown.length) sel = Math.max(0, shown.length - 1);
     // A heading where the kind changes: sessions, commands… told apart at a glance.
     const head = (it: Item, i: number) =>
@@ -251,7 +363,12 @@ export function openCommandPalette(opts: {
         ? ""
         : `<div class="cmdk-group">${esc(it.group)}${!q && it.group === sessionsWord && moreSessions ? `<small>${esc(moreSessions)}</small>` : ""}</div>`;
     // Only offers for what was typed: said first that nothing saved matched.
-    const none = q && !hits && shown.length ? `<div class="cmdk-empty cmdk-none">${esc(tr("일치하는 세션이나 명령이 없습니다"))}</div>` : "";
+    const none =
+      q && !hits && shown.length
+        ? `<div class="cmdk-empty cmdk-none">${esc(tr("일치하는 세션이나 명령이 없습니다"))}</div>`
+        : switched
+          ? `<div class="cmdk-empty cmdk-none cmdk-switched">${icon("Keyboard", 14)}${esc(tr(`한/영 키가 바뀐 채 입력된 것 같아 바꿔서 찾았습니다: ${userText(switched)}`))}</div>`
+          : "";
     list.innerHTML = shown.length
       ? none + shown
           .map(

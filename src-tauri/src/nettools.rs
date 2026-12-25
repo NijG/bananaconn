@@ -111,6 +111,9 @@ pub struct PortResult {
     open: bool,
     /// Connect time when open, milliseconds.
     ms: Option<u64>,
+    /// What happened: "open", "refused" (the host answered: nothing listens),
+    /// "timeout" (no answer: a wrong address or a firewall) or "error".
+    state: &'static str,
     detail: String,
 }
 
@@ -159,12 +162,12 @@ pub async fn net_ports(host: String, ports: Vec<u16>) -> Result<Vec<PortResult>,
             let mut a = *ip;
             a.set_port(port);
             match tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(a)).await {
-                Ok(Ok(_)) => (false, PortResult { port, open: true, ms: Some(started.elapsed().as_millis() as u64), detail: "열림".into() }),
+                Ok(Ok(_)) => (false, PortResult { port, open: true, ms: Some(started.elapsed().as_millis() as u64), state: "open", detail: "열림".into() }),
                 Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
-                    (true, PortResult { port, open: false, ms: None, detail: "닫힘 (연결 거부)".into() })
+                    (true, PortResult { port, open: false, ms: None, state: "refused", detail: "닫힘 (연결 거부)".into() })
                 }
-                Ok(Err(e)) => (false, PortResult { port, open: false, ms: None, detail: format!("연결 실패: {e}") }),
-                Err(_) => (false, PortResult { port, open: false, ms: None, detail: "응답 없음 (방화벽에서 막혔을 수 있음)".into() }),
+                Ok(Err(e)) => (false, PortResult { port, open: false, ms: None, state: "error", detail: format!("연결 실패: {e}") }),
+                Err(_) => (false, PortResult { port, open: false, ms: None, state: "timeout", detail: "응답 없음 (방화벽에서 막혔을 수 있음)".into() }),
             }
         });
         let outcomes = futures_util::future::join_all(attempts).await;

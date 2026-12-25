@@ -455,7 +455,7 @@ export class AiPanel {
           <button class="tool" data-act="close" title="닫기">${icon("X", 15)}</button>
         </span></div>
       <div class="ai-sessions" data-sessions hidden>
-        <select class="ai-session" data-i18n-skip title="대화 세션"></select>
+        <select class="ai-session" title="대화 세션"></select>
         <button class="tool" data-act="new" title="새 대화 세션">${icon("MessageSquarePlus", 15)}</button>
         <button class="tool" data-act="sess-rename" title="세션 이름 바꾸기">${icon("Pencil", 14)}</button>
         <button class="tool" data-act="sess-del" title="세션 삭제">${icon("Trash2", 14)}</button>

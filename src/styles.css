@@ -715,6 +715,43 @@ kbd.word {
   min-width: 0;
   font-size: 11px;
 }
+/* An address with its user name ("admin@10.0.17.61": a session row, a view's
+   bar; model endpointParts). Short of room, the user name gives way first:
+   the host's end (10.0.17.61 vs .62) is what tells devices apart. And it goes
+   whole, not cut to its first letter ("a10.0.17.61" read as an address): the
+   host comes first in the flow (drawn after the user, row-reverse), so the
+   user is what wraps to a second line, out of sight. Both are in the tooltip. */
+.addr-split {
+  display: flex;
+  flex-flow: row-reverse wrap;
+  justify-content: flex-end;
+  height: 1.25em;
+  line-height: 1.25;
+  overflow: hidden;
+}
+.addr-split > .addr-user {
+  order: 1;
+  flex: 0 1 auto;
+  min-width: min(4ch, 100%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.addr-split > .addr-host {
+  flex: 0 0 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* An IPv4 address too long for its room loses its start ("…0.17.61"), not
+   the end that tells the devices of one subnet apart: laid out right to left
+   (the cut side), the address itself kept left to right in its <bdi>. */
+.session-row .shost-ip {
+  direction: rtl;
+  text-align: left;
+}
+.session-row .shost-ip > bdi {
+  direction: ltr;
+}
 /* What the search matched reads at full strength, also inside the muted address. */
 .session-row mark.term-hit {
   color: var(--text);
@@ -867,6 +904,17 @@ kbd.word {
   background: var(--danger);
 }
 /* Its device sent a Syslog alert or stopped answering a continuous ping. */
+/* A session marked as a production server: a red word beside its name. */
+.row-prod {
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid color-mix(in srgb, var(--danger) 65%, transparent);
+  border-radius: 2px;
+  color: var(--danger);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 14px;
+}
 .row-alert {
   display: grid;
   place-items: center;
@@ -1084,6 +1132,34 @@ kbd.word {
 .tab.state-error .tab-dot {
   background: var(--danger);
 }
+/* A long command ended while the tab was out of sight: a check after its dot
+   until it is looked at (what ended is in its tooltip). */
+.tab-done {
+  display: inline-flex;
+  flex: none;
+  margin-left: -2px;
+  color: var(--ok);
+}
+.tab.done-unseen .tab-title {
+  color: var(--text);
+}
+/* A production server (its session marked "운영 서버로 표시"): red along the
+   top of its tab whether in front or not. A device alert below still wins. */
+.tab.production {
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+}
+.tab.production.active {
+  background: color-mix(in srgb, var(--danger) 12%, var(--bg-0));
+}
+.tab.production::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 2px;
+  background: var(--danger);
+}
 /* Something went wrong with its device since the tab was last in front (a
    Syslog alert, a continuous ping unanswered): tinted until it is. */
 .tab.device-alert {
@@ -1098,6 +1174,26 @@ kbd.word {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* A start shared with other tabs ("SW-CORE-" of SW-CORE-01, -02…) gives way
+   first when the tab is narrow ("S…01"); the rest, which tells the tabs
+   apart, only after it. With room, the whole name as before. */
+.tab-title.split {
+  display: flex;
+}
+.tab-title-head,
+.tab-title-tail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+.tab-title-head {
+  flex: 0 1000 auto;
+  min-width: 1.4em;
+}
+.tab-title-tail {
+  flex: 0 1 auto;
 }
 .tab-badge {
   flex: none;
@@ -1175,6 +1271,14 @@ kbd.word {
 .slot.focused {
   border-color: var(--accent);
   box-shadow: 0 0 0 1px var(--accent);
+}
+/* Its pane framed in red, whether focused or not; the focused one thicker,
+   so two production panes side by side still show which has the keys. */
+.slot.production {
+  border-color: var(--danger);
+}
+.slot.production.focused {
+  box-shadow: 0 0 0 1px var(--danger);
 }
 .slots.broadcasting .slot {
   border-color: var(--warn);
@@ -1304,14 +1408,14 @@ kbd.word {
   scrollbar-width: none;
 }
 /* Buttons keep their size and captions stay on one line; when they do not
- * all fit, fitToolbar (ui.ts) turns the bar icon-only. */
+ * all fit, fitToolbar (ui.ts) drops captions from the bar's end. */
 .view-actions > * {
   flex-shrink: 0;
 }
 .view-actions .tool {
   white-space: nowrap;
 }
-.view-bar.bar-icons .view-actions .tool > span,
+.view-actions .tool[data-bare] > span,
 .view-bar.bar-compact .view-actions .tool > span.minor {
   display: none;
 }
@@ -1399,6 +1503,41 @@ kbd.word {
 }
 .term-host .xterm {
   height: 100%;
+}
+/* Holds the "맨 아래로" button (terminal.ts watchBottom) at its corner. */
+.term-host {
+  position: relative;
+}
+.to-bottom {
+  position: absolute;
+  right: 22px;
+  bottom: 12px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line-2);
+  background: var(--bg-2);
+  color: var(--text);
+  font-size: 12px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+}
+.to-bottom:hover {
+  border-color: var(--accent);
+}
+/* Output arrived below while reading back. */
+.to-bottom.fresh {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.to-bottom[hidden] {
+  display: none;
 }
 .term-host .xterm-viewport {
   background: var(--term-bg) !important;
@@ -1799,6 +1938,26 @@ kbd.word {
   font-size: 11.5px;
   color: var(--muted);
 }
+/* "숨김 파일 보기" after the hidden count: the eye button's toggle, in words. */
+.pane-foot .foot-link {
+  margin-left: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--accent);
+  cursor: pointer;
+  text-decoration: underline dotted color-mix(in srgb, currentColor 55%, transparent);
+  text-underline-offset: 3px;
+}
+.pane-foot .foot-link:hover {
+  text-decoration-color: currentColor;
+}
+.pane-foot .foot-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-radius: 2px;
+}
 
 .transfers {
   flex: none;
@@ -1966,11 +2125,13 @@ kbd.word {
 .risk-rules {
   display: grid;
   gap: 6px;
-  margin: 6px 0 8px;
+  /* Room for a hit row's outline (.risk-rule.hit, 1px + 2px offset), which the
+     scrolling box would otherwise cut off on three sides. */
+  margin: 3px -3px 5px;
   max-height: 260px;
   overflow-x: hidden;
   overflow-y: auto;
-  padding-right: 4px;
+  padding: 3px 7px 3px 3px;
 }
 .risk-rule input,
 .risk-rule select {
@@ -1988,6 +2149,22 @@ kbd.word {
 }
 .risk-rule input.invalid {
   border-color: var(--danger);
+}
+/* Column names over the rule rows (a row's boxes say what they hold only
+   while empty), in sight while the list scrolls. */
+.risk-rule.rule-head {
+  position: sticky;
+  top: -3px;
+  z-index: 1;
+  padding: 3px 0 1px;
+  background: var(--bg-1);
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.rule-head span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 /* A trigger row: on/off, pattern, action, text to send, delete (five
    columns; the rule grid above has four and wrapped the delete button). */
@@ -2007,12 +2184,22 @@ kbd.word {
   background-position: 18px center;
   background-size: 14px 14px;
 }
-/* Example triggers offered while there are none (settings.ts). */
-.trigger-examples {
-  display: flex;
+/* Example triggers, beside "트리거 추가"; one already in the list is off (settings.ts). */
+.trigger-add-row {
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
-  margin-top: 6px;
+}
+/* The chips flow in that row (re-rendered as one group). */
+.trigger-examples {
+  display: contents;
+}
+/* "Try an output line" above the trigger rules (settings.ts runTrigTest). */
+.trigger-test {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 4px 0 2px;
 }
 /* Settings' "try a command" box above the rules (settings.ts runTest): kept
    in view while the list scrolls to the rule it hits. */
@@ -2369,6 +2556,25 @@ kbd.word {
   gap: 10px;
   margin-bottom: 34px;
 }
+/* "지난번 탭 N개 다시 열기": above the new-connection cards, the names of
+   those tabs beside it (cut with an ellipsis), a way to dismiss it at the end. */
+.home-restore {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: -14px 0 26px;
+  min-width: 0;
+}
+.home-restore .btn {
+  flex: none;
+}
+.home-restore-names {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* New-connection cards grouped by intent (터미널 / 파일 전송 / 원격 화면). */
 .home-quick-hint {
   margin: -6px 0 16px;
@@ -2609,6 +2815,13 @@ kbd.word {
   color: var(--warn);
   cursor: default;
 }
+.sb-warn.sb-broadcast {
+  font-family: inherit;
+  cursor: pointer;
+}
+.sb-broadcast:hover {
+  text-decoration: underline;
+}
 
 /* ==========================================================================
    Modal, forms
@@ -2627,6 +2840,10 @@ kbd.word {
 }
 .modal-backdrop.show {
   opacity: 1;
+}
+/* Closing (ui.ts modal): clicks pass to the screen it is fading from. */
+.modal-backdrop.closing {
+  pointer-events: none;
 }
 .modal {
   max-width: 100%;
@@ -2871,6 +3088,13 @@ input[type="search"].list-search {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
+/* A field that does not apply now (a trigger's reply text while its action is
+   a notice, the FTP server's settings while it runs) looks it: dimmed, not
+   like one waiting to be typed in. Zero specificity, as above. */
+:where(.modal) :where(input:not([type="checkbox"], [type="radio"], [type="hidden"]), select, textarea):disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 .field textarea {
   height: auto;
   padding: 8px 10px;
@@ -2941,6 +3165,10 @@ input[type="search"].list-search {
 .check.block b {
   color: var(--text);
   font-weight: 600;
+}
+/* An option that cannot be changed now looks it, not only its box. */
+.check:has(> input:disabled) > span {
+  opacity: 0.55;
 }
 /* The explanation under an option's name: apart from the name, still easy to read. */
 .check.block small {
@@ -3182,6 +3410,28 @@ input[type="search"].list-search {
 .key-issue[hidden] {
   display: none;
 }
+/* Session editor: what each port forward line will do (sessionEditor.ts forwardPreview). */
+.fwd-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.fwd-preview:empty {
+  display: none;
+}
+.fwd-preview .fwd-bad {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--warn);
+}
+.fwd-preview .fwd-bad .ico {
+  display: inline-block;
+  flex: none;
+}
 /* How long a command took, at the right end of its line (terminal decoration). */
 .xterm .xterm-decoration-container .xterm-decoration.cmd-duration {
   /* xterm sets display itself; the row's height is the line height (onRender). */
@@ -3249,6 +3499,13 @@ input[type="search"].list-search {
 }
 .chmod-mode input.invalid {
   border-color: var(--danger);
+}
+/* The words looked for, over the list: in the matches' own colour. */
+.match-query {
+  color: var(--accent);
+  font-weight: 600;
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 /* The terminal find bar's "show all matching lines". */
 .match-list {
@@ -3485,6 +3742,18 @@ mark.term-hit {
 .toast .ico {
   margin-top: 2px;
 }
+/* The same message said again while shown: how many times. */
+.toast-count {
+  flex: none;
+  align-self: center;
+  padding: 0 6px;
+  border-radius: 3px;
+  background: var(--bg-4);
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
 .toast-success {
   border-left-color: var(--ok);
 }
@@ -3544,6 +3813,26 @@ mark.term-hit {
 .ctx-item[disabled] {
   opacity: 0.4;
   cursor: default;
+}
+/* A menu's filter box (ui.ts contextMenu opts.filter) and what it hides. */
+/* The app's search box (.list-search), a little lower in a menu. */
+.ctx-filter {
+  display: block;
+  height: 30px;
+  margin-bottom: 4px;
+}
+.ctx-item[hidden],
+.ctx-sep[hidden],
+.ctx-head[hidden] {
+  display: none;
+}
+.ctx-none {
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.ctx-none[hidden] {
+  display: none;
 }
 .ctx-item .ico {
   color: var(--text-2);
@@ -3791,11 +4080,13 @@ mark.term-hit {
 /* ==========================================================================
    Built-in FTP server
    ========================================================================== */
-#btn-server.live {
+#btn-server.live,
+#btn-tools.live {
   color: var(--ok);
   position: relative;
 }
-#btn-server.live::after {
+#btn-server.live::after,
+#btn-tools.live::after {
   content: "";
   position: absolute;
   top: 6px;
@@ -3820,6 +4111,19 @@ mark.term-hit {
   text-decoration: underline;
 }
 /* Devices that sent an alert or stopped answering (deviceAlerts.ts): opens their list. */
+/* The tab in front is a production server. */
+.sb-prod {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border-radius: 2px;
+  background: var(--danger);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 17px;
+}
 .sb-alerts {
   display: inline-flex;
   align-items: center;
@@ -4399,6 +4703,23 @@ mark.term-hit {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
+/* The "최근" line's clear: a word after the chips, not one more chip. */
+.nettools-recent-clear {
+  padding: 2px 4px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.nettools-recent-clear:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+.nettools-recent-clear:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
 .nettools-out pre {
   margin: 0;
   white-space: pre-wrap;
@@ -4421,10 +4742,15 @@ mark.term-hit {
 .nettools-table tr.closed td:nth-child(2) {
   color: var(--muted);
 }
+/* An icon before its words ("✓ 열려 있음"), on their line: icons are
+ * blocks elsewhere (.ico), which put it on a line of its own. */
 .nettools-table svg {
+  display: inline-block;
   vertical-align: -2px;
 }
-.nettools-table .sweep-link {
+.nettools-table .sweep-link,
+.nettools-list .sweep-link,
+.history-table .sweep-link {
   font: inherit;
   color: inherit;
   background: none;
@@ -4434,33 +4760,44 @@ mark.term-hit {
   text-decoration: underline dotted color-mix(in srgb, currentColor 45%, transparent);
   text-underline-offset: 3px;
 }
-.nettools-table .sweep-link:hover {
+.nettools-table .sweep-link:hover,
+.nettools-list .sweep-link:hover,
+.history-table .sweep-link:hover {
   text-decoration-color: currentColor;
 }
-.nettools-table .sweep-link:focus-visible {
+/* The history's "탭으로 이동": its icon in the line, not over the words. */
+.history-table .sweep-link svg {
+  display: inline-block;
+  vertical-align: -2px;
+  margin-right: 3px;
+}
+.nettools-table .sweep-link:focus-visible,
+.nettools-list .sweep-link:focus-visible,
+.history-table .sweep-link:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
   border-radius: 2px;
 }
-/* A sweep's columns sort on a click on their heading (nettools.ts sortableSweep). */
-.nettools-table.sortable th {
+/* Columns that sort on a click on their heading (a sweep's and a port
+   check's, nettools.ts sortableTable; the connection history's). */
+table.sortable th {
   cursor: pointer;
   user-select: none;
 }
-.nettools-table.sortable th:hover {
+table.sortable th:hover {
   color: var(--text);
 }
-.nettools-table.sortable th:focus-visible {
+table.sortable th:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
   border-radius: 2px;
 }
-.nettools-table.sortable th[aria-sort="ascending"]::after {
+table.sortable th[aria-sort="ascending"]::after {
   content: " ▲";
   font-size: 9px;
   color: var(--accent);
 }
-.nettools-table.sortable th[aria-sort="descending"]::after {
+table.sortable th[aria-sort="descending"]::after {
   content: " ▼";
   font-size: 9px;
   color: var(--accent);
@@ -4630,6 +4967,30 @@ mark.term-hit {
   color: var(--muted);
 }
 /* The network split into longer prefixes, under the calculator's result. */
+/* A calculator value that copies itself: text until pointed at. */
+.cell-copy {
+  all: unset;
+  cursor: pointer;
+  border-radius: var(--radius);
+  padding: 0 3px;
+  margin: 0 -3px;
+}
+.cell-copy:hover {
+  background: var(--bg-3);
+  color: var(--accent);
+}
+.cell-copy:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+/* The running FTP server's account, and the button that copies how to connect. */
+.ftpd-account {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 .subnet-split {
   margin-top: 12px;
 }
@@ -4722,6 +5083,16 @@ mark.term-hit {
   margin: 4px 0 0;
 }
 /* The form as the way a connection goes, under the fields. */
+.tunnel-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+.tunnel-presets .muted {
+  margin-right: 2px;
+}
 .tunnel-route {
   display: flex;
   flex-wrap: wrap;
@@ -5033,6 +5404,11 @@ mark.term-hit {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* Its host name stays (all but the icon and its gap), what it is gives way. */
+.sb-device > .sb-dev-name {
+  flex: none;
+  max-width: calc(100% - 17px);
+}
 .device-tool[hidden] {
   display: none;
 }
@@ -5040,9 +5416,11 @@ mark.term-hit {
 .device-tool.pending {
   visibility: hidden;
 }
-/* The log's whole path, its folder's button after it. */
-.log-preview b {
-  word-break: break-all;
+/* The log's whole path, its folder's button after it: wrapped after a
+ * separator (pathHtml), a part too long for a line broken anywhere. */
+.log-preview b,
+b[data-log-preview] {
+  overflow-wrap: anywhere;
 }
 .log-preview .btn {
   margin-left: 8px;
@@ -5259,6 +5637,20 @@ mark.term-hit {
   cursor: pointer;
   text-decoration: underline;
 }
+/* "설정 → 터미널": opens that settings page (help.ts linkSettings). */
+.help-body a.help-setting {
+  text-decoration-style: dotted;
+  text-underline-offset: 3px;
+  white-space: nowrap;
+}
+.help-body a.help-setting:hover {
+  text-decoration-style: solid;
+}
+.help-body a.help-setting:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius);
+}
 /* The help search's words where they are in the section (as in "find in all tabs"). */
 .help-body mark.help-hit {
   border-radius: 2px;
@@ -5309,6 +5701,22 @@ mark.term-hit {
   display: none;
 }
 /* The log placeholders, each a button that types its code (logOptions.ts). */
+.log-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.log-lines-preview {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius);
+  background: var(--bg-3);
+  color: var(--text-2);
+  font: 12px/1.5 var(--mono);
+  white-space: pre;
+  overflow-x: auto;
+}
 .log-tokens {
   display: flex;
   flex-wrap: wrap;
@@ -5507,9 +5915,36 @@ mark.term-hit {
   gap: 2px;
 }
 /* Nothing found: its button at its own width, not a bar across the page. */
-.settings-results [data-clear-search] {
+.settings-results [data-clear-search],
+.settings-results [data-search-other] {
   align-self: flex-start;
   margin-top: 6px;
+}
+/* Nothing found, but a session's own setting by that name: where it is. */
+.settings-session-hint {
+  display: flex;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius);
+  background: var(--bg-2);
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.settings-session-hint > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--accent);
+}
+.settings-session-hint p {
+  margin: 0;
+}
+.settings-session-hint ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: var(--text);
 }
 .settings-hit {
   display: flex;
@@ -6501,11 +6936,17 @@ body.ai-resizing .xterm {
 [data-verdict].ok-text {
   color: var(--ok);
 }
-.history-wrap[title] tbody tr {
+/* Rows that connect again (double-click, or Enter on the row chosen). */
+.history-table tr[tabindex] {
   cursor: pointer;
 }
-.history-wrap[title] tbody tr:hover td {
+.history-table tr[tabindex]:hover td,
+.history-table tr[tabindex]:focus td {
   background: var(--accent-soft);
+}
+.history-table tr[tabindex]:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
 }
 /* "최근 연결" with the way to every session's connection history beside it. */
 #home h3.home-h3-row {
@@ -6532,4 +6973,220 @@ body.ai-resizing .xterm {
 .home-h3-link:hover,
 .home-h3-link:focus-visible {
   color: var(--accent);
+}
+
+/* Full screen (fullscreen.ts): the app's chrome hidden, each view's own bar kept. */
+#app.fullscreen #topbar,
+#app.fullscreen #sidebar,
+#app.fullscreen #resizer,
+#app.fullscreen #tabbar,
+#app.fullscreen #statusbar {
+  display: none;
+}
+/* The rows and columns left: the main area alone. */
+#app.fullscreen {
+  grid-template-rows: minmax(0, 1fr);
+}
+#app.fullscreen #body {
+  grid-template-columns: minmax(0, 1fr);
+}
+#app.fullscreen .fs-toggle {
+  color: var(--accent);
+}
+
+/* The session editor's "연결 확인" answer beside its button (three lines at
+   most, for longer languages; the whole in its title). */
+.check-result {
+  align-self: center;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.check-result[data-kind="success"] {
+  color: var(--ok);
+}
+.check-result[data-kind="warn"] {
+  color: var(--warn);
+}
+.check-result[data-kind="error"] {
+  color: var(--danger);
+}
+
+/* The palette's note that it searched with 한/영 the other way. */
+.cmdk-switched {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* The tunnel manager with no SSH session yet: why, and the way to make one. */
+.tunnel-no-ssh {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+}
+.tunnel-no-ssh[hidden] {
+  display: none;
+}
+
+/* A disconnected card's buttons (다시 연결 · 세션 편집 · mstsc …): wrapped and
+   centered within the card, not past its edges. */
+.overlay-card .row {
+  flex-wrap: wrap;
+  justify-content: center;
+}
+/* The server's reason for a refused RDP login: one centered sentence. */
+.overlay-card .key-issue.refused {
+  display: block;
+}
+.overlay-card .key-issue.refused svg {
+  display: inline-block;
+  margin-right: 4px;
+  vertical-align: -2px;
+}
+
+/* The shortcut editor with nothing found: the 한/영-switched search under it. */
+.sc-none {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+/* The shortcut editor in a short window: the list alone scrolls (the dialog's
+   body scrolled too, by the height above the list: two scrollbars). */
+.modal-body:has(> .shortcuts) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.shortcuts {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.shortcuts-list {
+  min-height: 0;
+}
+
+/* A snippet or credential search with nothing found: why, and the 한/영-switched search. */
+.list-none {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px;
+}
+.list-none p {
+  margin: 0;
+}
+
+/* Clipboard history opened over a connected terminal: where a pick goes. */
+.clip-into {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0 0 6px;
+}
+.clip-into svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--accent);
+}
+
+/* A tab given a color (tab menu "탭 이름·색 바꾸기"): tinted, with a strip
+   down its left edge, to tell apart many tabs of one kind. */
+.tab.colored {
+  background: color-mix(in srgb, var(--tab-color) 12%, transparent);
+  box-shadow: inset 3px 0 0 var(--tab-color);
+}
+.tab.colored.active {
+  background: color-mix(in srgb, var(--tab-color) 18%, var(--bg-0));
+}
+.tab.colored:hover {
+  background: color-mix(in srgb, var(--tab-color) 20%, transparent);
+}
+.tab-color-field {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.tab-color-field legend {
+  padding: 0;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.tab-color-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tab-color-pick {
+  position: relative;
+  cursor: pointer;
+}
+.tab-color-pick input {
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+  margin: 0;
+  cursor: pointer;
+}
+.tab-color-pick span {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius);
+  border: 2px solid var(--line);
+  background: var(--swatch, var(--bg-2));
+  color: var(--muted);
+}
+.tab-color-pick input:checked + span {
+  border-color: var(--text);
+  box-shadow: 0 0 0 2px var(--bg-0) inset;
+}
+.tab-color-pick input:focus-visible + span {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Settings → 보안 → 신뢰한 SSH 서버 (~/.ssh/known_hosts). */
+.kh-filter {
+  width: 100%;
+  margin: 10px 0 8px;
+}
+.kh-list {
+  max-height: 52vh;
+  overflow: auto;
+}
+.kh-table td {
+  vertical-align: top;
+}
+.kh-fp {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.kh-fp:hover code,
+.kh-fp:focus-visible code {
+  text-decoration: underline;
+}
+.kh-mark {
+  display: inline-block;
+  margin-top: 2px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-size: 11px;
+  color: var(--muted);
 }

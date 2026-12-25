@@ -1,6 +1,6 @@
 # BananaConn. Privacy Policy
 
-Effective: 2026-12-24 · Applies to BananaConn. 0.7.63 and later on Windows
+Effective: 2026-12-25 · Applies to BananaConn. 0.7.64 and later on Windows
 
 BananaConn. is a desktop app for connecting to servers and network devices (SSH, Telnet, serial, SFTP, FTP/FTPS,
 TFTP, RDP, VNC) with built-in file servers, network tools and an optional AI assistant. This policy describes what the
@@ -31,12 +31,13 @@ All of this is stored only on the PC where BananaConn. runs. Nothing is synchron
 | Settings, snippets, macros, triggers, tunnels, risky-command rules, file server and syslog preferences (no passwords), AI provider list (no keys) | App storage in `%LOCALAPPDATA%\com.administrator.bananaconn\` | Until you change or delete them |
 | Quick-connect history | App storage | 12 addresses per protocol; a password written in an address is removed |
 | Connection history: when each session connected, for how long and how it ended | App storage | 20 entries per saved session; no sign-in details; unsaved quick connections are not recorded |
+| The saved sessions whose tabs were open when the app last closed, and the screen split then (for "Reopen tabs from last time" on the home screen) | App storage | Session IDs only, up to 40; replaced each time the app closes, removed when you reopen or dismiss them; nothing connects until you click |
 | Command history (for suggestions) | App storage | 200 commands per host; commands that look like they hold a password, key or token are not kept, nor risky commands |
 | Clipboard history (text copied in the app) | App storage | 30 items; text that looks like a password, key or token is not kept |
 | AI conversations | App storage | 30 conversations, 3 MB in total; passwords, keys and tokens are masked before saving; images are kept only as small thumbnails |
-| Remote folder bookmarks, recently edited remote files, user names typed at successful login prompts, TFTP file names, configuration backup paths | App storage | Recent items only (for example 30 bookmarks or 10 files per server, 50 servers of user names); never passwords |
-| Network tool results: hosts that answered recent IP scans, the watch list | App storage | Last 20 scans |
-| SSH host keys | Your `%USERPROFILE%\.ssh\known_hosts`, shared with Windows OpenSSH | Added when you accept a host key |
+| Folder bookmarks (remote, and this PC's own), recently edited remote files, user names typed at successful login prompts, TFTP file names, configuration backup paths | App storage | Recent items only (for example 30 bookmarks or 10 files per server, 50 servers of user names); never passwords |
+| Network tool results: hosts that answered recent IP scans, the watch list, addresses recently checked with ping, trace, port check or DNS lookup | App storage | Last 20 scans; 8 recent addresses, which you can clear in the tool |
+| SSH host keys | Your `%USERPROFILE%\.ssh\known_hosts`, shared with Windows OpenSSH | Added when you accept a host key; listed in *Settings → Security*, where you can remove them |
 | Risky-command audit log: time, session, host, rule and command text for commands that were blocked, confirmed, cancelled or sent by broadcast input or the AI | `Documents\BananaConn\logs\risky-commands.log` (or the folder set in Settings) | Kept until you delete it. Commands are written as typed |
 | Terminal logs: the text a session shows | Same logs folder, or the folder and name you set | Off by default; started by you, by a session option, or when you confirm a risky command |
 | Syslog messages received | Memory; a file only if you turn on saving | Up to 20,000 messages in memory |
@@ -139,7 +140,7 @@ Windows notifications for alerts you set up, after asking for permission.
 
 - **In the app:** delete sessions, folders and credentials (this also removes the secret from Credential Manager);
   clear command history (*Settings*); clear clipboard history (all or one item); clear a session's connection
-  history; delete AI conversations; forget an SSH host key; remove the master password; turn off logging, the update
+  history; delete AI conversations; forget an SSH host key (*Settings → Security*); remove the master password; turn off logging, the update
   check, the remote monitor and syslog saving.
 - **Removing an AI provider** keeps its API key in the credential vault until you delete that credential.
 - **Uninstalling:** the uninstaller removes the program. In the setup (.exe) uninstaller, tick the option to delete

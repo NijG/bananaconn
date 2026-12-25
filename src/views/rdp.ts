@@ -5,16 +5,17 @@
 import { api, rdpOpen, type RdpEvent, type RdpFrames } from "../api";
 import { readClipboard, writeClipboard } from "../clipboard";
 import { icon } from "../icons";
-import { endpoint, PROTOCOLS, type Session } from "../model";
+import { endpoint, endpointParts, PROTOCOLS, type Session } from "../model";
 import { patchSession, reloadCredentials, takeSavedSession } from "../store";
-import { confirmDialog, errorText, esc, h, modal, toast, setPressed } from "../ui";
+import { confirmDialog, errorText, esc, h, modal, toast, setPressed, viewEndpointHtml } from "../ui";
 import { notesButton } from "../sessionNotes";
-import { editSessionButton } from "./editAfterFail";
+import { checkConnectionButton, editSessionButton } from "./editAfterFail";
 import { STATE_TEXT, type StatusInfo, type View, type ViewState, type Workspace } from "../workspace";
 import { GatewayLink } from "../tunnels";
 import { desktopHost, ViewAi } from "../ai/viewAi";
 import { tr } from "../i18n";
 import { KEY, MODIFIER_CODES, namedKeyFor, scancodeFor } from "./rdpKeys";
+import { FULLSCREEN_BUTTON, toggleFullscreen } from "../fullscreen";
 
 type Op =
   | { t: "key"; code: number; ext: boolean; down: boolean; repeat?: boolean }
@@ -41,6 +42,13 @@ export class RdpView implements View {
   el: HTMLElement;
   state: ViewState = "connecting";
   private id = "";
+  /** The current attempt was given up by the user (a login or the gateway's
+   * login cancelled, the certificate not trusted): not a failure in its history. */
+  private gaveUp = false;
+  /** The certificate question open for the current attempt: closed unanswered
+   * when the attempt ends first (the server stopped waiting, the tab
+   * reconnected or closed), so a late answer goes to no connection. */
+  private certAsk: AbortController | null = null;
   private screen: HTMLElement;
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
@@ -71,7 +79,7 @@ export class RdpView implements View {
       { class: "view rdp-view" },
       `<div class="view-bar">
          <span class="proto-chip" style="--proto:${p.color}">${icon(p.icon, 14)}${p.label}</span>
-         <span class="view-endpoint" data-i18n-skip>${esc(endpoint(session))}</span>
+         ${viewEndpointHtml(endpointParts(session))}
          <span class="view-state" data-state></span>
          <span class="rdp-clip" data-clip hidden></span>
          <div class="view-actions">
@@ -82,6 +90,7 @@ export class RdpView implements View {
            <button class="tool" data-act="keytest" title="누른 키가 원격에 어떻게 전달되는지 보기 (문제 확인용)">${icon("SearchCode", 15)}<span class="minor">키 확인</span></button>
            <span class="tool-sep"></span>
            <button class="tool" data-act="fit">${icon("Maximize2", 15)}<span>맞춤</span></button>
+           ${FULLSCREEN_BUTTON()}
            <button class="tool" data-act="external" title="Windows 원격 데스크톱(mstsc)으로 열기">${icon("ExternalLink", 15)}</button>
            <button class="tool" data-act="ai" title="AI: 화면 설명·캡처·대화">${icon("Sparkles", 15)}<span>AI</span></button>
            <button class="tool" data-act="reconnect" title="다시 연결">${icon("RotateCw", 15)}<span class="minor">다시 연결</span></button>
@@ -174,6 +183,7 @@ export class RdpView implements View {
   }
 
   private async connect() {
+    this.gaveUp = false;
     this.setState("connecting");
     this.showOverlay("progress", STAGE_TEXT.tcp);
     this.id = crypto.randomUUID();
@@ -182,7 +192,7 @@ export class RdpView implements View {
     try {
       const tunnelPort = await this.gateway.port();
       if (id !== this.id) return;
-      if (tunnelPort === null) return this.fail("SSH 게이트웨이 연결을 취소했습니다.", "closed");
+      if (tunnelPort === null) return this.giveUp("SSH 게이트웨이 연결을 취소했습니다.");
       const frames = await rdpOpen(
         {
           id,
@@ -265,7 +275,7 @@ export class RdpView implements View {
         break;
       case "error":
         if (e.kind === "auth") return this.askCredentials(true, e.message);
-        if (e.kind === "cancelled") return this.fail(e.message, "closed");
+        if (e.kind === "cancelled") return this.giveUp(e.message);
         this.fail(e.message);
         break;
       case "closed":
@@ -359,8 +369,12 @@ export class RdpView implements View {
   }
 
   private async askCertificate(fingerprint: string, previous: string | null) {
+    const id = this.id;
+    this.certAsk?.abort();
+    const ask = (this.certAsk = new AbortController());
     const changed = !!previous;
     const ok = await confirmDialog({
+      signal: ask.signal,
       title: changed ? "서버 인증서가 바뀌었습니다" : "처음 접속하는 서버",
       icon: changed ? "ShieldAlert" : "ShieldCheck",
       danger: changed,
@@ -374,7 +388,10 @@ export class RdpView implements View {
            서버 관리자가 알려 준 지문과 같은지 확인하세요. 신뢰하면 다음부터는 묻지 않습니다.<br><br><span class="first-hint">이 서버에 처음 연결한다면 이 창이 뜨는 것이 정상입니다. 전에 연결하던 서버인데 이 창이 뜨면 연결하지 말고 관리자에게 확인하세요.</span>`,
       confirm: changed ? "새 인증서 신뢰" : "신뢰하고 연결",
     });
-    api.rdpCert(this.id, ok).catch((err) => this.fail(`인증서를 저장하지 못해 연결을 중단했습니다: ${errorText(err)}`));
+    if (this.certAsk === ask) this.certAsk = null;
+    // Its attempt ended while the question was open: nothing waits for the answer.
+    if (ask.signal.aborted || id !== this.id) return;
+    api.rdpCert(id, ok).catch((err) => id === this.id && this.fail(`인증서를 저장하지 못해 연결을 중단했습니다: ${errorText(err)}`));
   }
 
   private askCredentials(retry: boolean, detail = "") {
@@ -399,7 +416,9 @@ export class RdpView implements View {
         </form>`,
       footer: `<button class="btn" data-close>취소</button><button class="btn btn-primary" data-ok>${icon("Play", 14)}연결</button>`,
       onClose: () => {
-        if (!submitted) this.fail("로그인을 취소했습니다", "closed");
+        // After a refused login: the server's reason stays on the card, with
+        // the saved session's editor, where a wrong saved login is fixed.
+        if (!submitted) this.giveUp("로그인을 취소했습니다", retry ? detail : undefined);
       },
     });
     const form = m.root.querySelector("form")!;
@@ -444,6 +463,7 @@ export class RdpView implements View {
     // The same word as the status bar's (it said "끊김" here, "종료됨" there).
     el.textContent = STATE_TEXT[s];
     el.dataset.state = s;
+    if (s !== "connecting") this.certAsk?.abort();
     // Keys and text for the remote screen: only while there is one (they did nothing, unsaid).
     this.el.querySelectorAll<HTMLButtonElement>("[data-live]").forEach((b) => (b.disabled = s !== "connected"));
     // The clipboard's word follows the connection (no "준비 중" on a closed one).
@@ -451,12 +471,25 @@ export class RdpView implements View {
     this.ws.changed();
   }
 
-  private fail(msg: string, state: ViewState = "error") {
-    this.setState(state);
+  private fail(msg: string) {
+    this.setState("error");
     this.showOverlay("closed", msg);
   }
 
-  private showOverlay(kind: "progress" | "closed", text: string) {
+  /** The user gave the attempt up: closed, and not a failure in its history.
+   * `refused`: given up after the server refused the login (its reason, maybe
+   * empty). */
+  private giveUp(msg: string, refused?: string) {
+    this.gaveUp = true;
+    this.setState("closed");
+    this.showOverlay("closed", msg, refused);
+  }
+
+  historyEnd(): "closed" | null {
+    return this.gaveUp ? "closed" : null;
+  }
+
+  private showOverlay(kind: "progress" | "closed", text: string, refused?: string) {
     this.overlay.hidden = false;
     if (kind === "progress") {
       this.overlay.innerHTML = `<div class="overlay-card"><div class="spinner"></div><h3 data-i18n-skip>${esc(endpoint(this.session))}</h3><p>${esc(text)}</p></div>`;
@@ -464,13 +497,17 @@ export class RdpView implements View {
     }
     this.overlay.innerHTML = `<div class="overlay-card">${icon(this.state === "error" ? "WifiOff" : "Unlink", 26)}
       <h3>${esc(text)}</h3>
+      ${refused ? `<p class="key-issue refused">${icon("TriangleAlert", 12)}<span>서버가 로그인을 거부한 이유:</span> <span>${esc(refused)}</span></p>` : ""}
       <div class="row"><button class="btn btn-primary" data-o="re">${icon("RotateCw", 15)}다시 연결</button>
       <button class="btn" data-o="ext">${icon("ExternalLink", 15)}Windows 원격 데스크톱(mstsc)으로 열기</button></div></div>`;
     this.overlay.querySelector('[data-o="re"]')!.addEventListener("click", () => this.reconnect());
     this.overlay.querySelector('[data-o="ext"]')!.addEventListener("click", () => this.openExternal(this.session));
-    // A failure (not a closed session): its address, port or login is fixed in the editor.
-    const edit = this.state === "error" && editSessionButton(this.session.id, () => this.el.isConnected && this.reconnect());
+    // A failure (not a closed session), or a refused login given up: its
+    // address, port or login is fixed in the editor.
+    const edit = (this.state === "error" || refused !== undefined) && editSessionButton(this.session.id, () => this.el.isConnected && this.reconnect());
     if (edit) this.overlay.querySelector('[data-o="re"]')!.after(edit);
+    // Not reached at all (a login refused got through): is the port open?
+    if (this.state === "error" && refused === undefined) this.overlay.querySelector('[data-o="ext"]')!.before(checkConnectionButton(this.session));
   }
 
   reconnect() {
@@ -856,6 +893,7 @@ export class RdpView implements View {
         this.syncFit();
       }
       if (act === "external") this.openExternal(this.session);
+      if (act === "fullscreen") toggleFullscreen();
       if (act === "reconnect") this.reconnect();
       if (act === "ai") return this.ai.menu(this.el.querySelector<HTMLElement>('[data-act="ai"]')!);
       if (act !== "type") this.canvas.focus();
@@ -886,6 +924,7 @@ export class RdpView implements View {
   }
 
   private cleanup() {
+    this.certAsk?.abort();
     clearTimeout(this.clipTimer);
     // Resize debounce/fallback timers would otherwise fire after close and call
     // the backend with a dead id.

@@ -10,10 +10,10 @@ const SESSION_H = 28;
 const TREE_WINDOW_MIN = 400;
 const TREE_MARGIN = 40;
 
-import { endpoint, jumpHostOk, normalizeJumpHost, PROTOCOLS, sessionDefaultsFor, sessionSearchText, type Session } from "./model";
+import { endpoint, endpointParts, isProduction, jumpHostOk, normalizeJumpHost, PROTOCOLS, sessionDefaultsFor, sessionSearchText, type Session } from "./model";
 import { fileSessionFor, fileTransferBlockedReason } from "./transfer";
 import { canBeGateway, confirmGatewayBreak, gatewayChoices, GATEWAY_PROTOCOLS, gatewayUserList, gatewayUsers } from "./tunnels";
-import { checkReachable, checkReachableMany, openMultiWatch, watchTargets } from "./nettools";
+import { checkReachable, checkReachableMany, openMultiWatch, openNetworkTools, watchTargets } from "./nettools";
 import { copyAddresses } from "./clipboard";
 import { folderCompare, sessionCompare, type SessionSort } from "./sessionOrder";
 import {
@@ -48,7 +48,8 @@ import { clearDeviceAlert, deviceAlert, onDeviceAlerts } from "./deviceAlerts";
 import { confirmDialog, confirmDiscard, contextMenu, errorText, esc, markTerms, matchesTerms, modal, promptDialog, searchTerms, toast, type MenuItem } from "./ui";
 import { lastConnect } from "./connectLog";
 import { endedWord, openConnectHistory } from "./connectHistoryView";
-import { userText } from "./i18n";
+import { tr, userText } from "./i18n";
+import { switchedSearchButton } from "./switchedSearch";
 import { subnetMatcher } from "./ipLinks";
 import { clockAt, STATE_RANK, STATE_TEXT, type ViewState } from "./workspace";
 
@@ -171,26 +172,7 @@ export class Sidebar {
       const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
       this.sortMenu(r.left, r.bottom + 4);
     });
-    root.querySelector('[data-a="more"]')!.addEventListener("click", async (e) => {
-      const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-      const mod = await import("./importExport").catch((err) => void toast(errorText(err), "error"));
-      if (!mod) return;
-      const { exportBackup, exportCsv, exportSshConfig, importFromBackup, importMenuItems } = mod;
-      // Grouped under headings: where sessions come from, this app's own
-      // backup (both ways), and files for other programs.
-      contextMenu(r.left, r.bottom + 4, [
-        { label: "다른 프로그램에서 가져오기", heading: true },
-        ...importMenuItems(),
-        "-",
-        { label: "백업", heading: true },
-        { label: "세션 백업 가져오기(JSON)…", icon: "Download", action: () => importFromBackup() },
-        { label: "세션 백업 내보내기(JSON)…", icon: "Save", action: () => exportBackup() },
-        "-",
-        { label: "내보내기", heading: true },
-        { label: "세션 목록 내보내기(CSV)…", icon: "Save", action: () => exportCsv() },
-        { label: "SSH 세션을 OpenSSH 설정으로 내보내기…", icon: "Save", hint: "~/.ssh/config", userHint: true, action: () => exportSshConfig() },
-      ]);
-    });
+    root.querySelector('[data-a="more"]')!.addEventListener("click", () => void this.importExportMenu());
     // Re-filter once typing pauses, not on every key (thousands of sessions).
     let searchTimer = 0;
     const searchBox = root.querySelector<HTMLInputElement>(".side-search input")!;
@@ -333,6 +315,21 @@ export class Sidebar {
   }
 
   /** The search box's text as typed (the filter itself is lower-cased). */
+  /** Nothing found for "ㅈ듀" or "tjfwjd": a button for "web" or "설정", the
+   * same keys with 한/영 the other way, when that finds sessions. Worked out
+   * only for an empty result: one more pass over the sessions. */
+  private switchedSearch(): string {
+    return switchedSearchButton(this.searchText() || this.query, (terms) => state.sessions.some((s) => matchesTerms(sessionSearchText(s), terms)));
+  }
+
+  /** Put `text` in the search box and search for it. */
+  private searchFor(text: string) {
+    const box = this.root.querySelector<HTMLInputElement>(".side-search input")!;
+    box.value = text;
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    box.focus();
+  }
+
   private searchText(): string {
     return this.root.querySelector<HTMLInputElement>(".side-search input")?.value.trim() ?? "";
   }
@@ -382,6 +379,23 @@ export class Sidebar {
   }
 
   /** Whether a session inside (at any depth) has its device marked (deviceAlerts.ts). */
+  /** A row's address, the user name apart: a narrow list cuts that first
+   * ("a…@10.0.17.61"), not the end of the host, which tells devices apart
+   * ("admin@10.0.1…" for every switch in 10.0.17.x). */
+  private addressHtml(s: Session): string {
+    const { user, rest } = endpointParts(s);
+    // An IPv4 address with no room for all of it is cut at its start
+    // ("…0.17.61", styles.css .shost-ip), not at the end that tells apart the
+    // devices of one subnet ("10.0.17…" for every switch). A name keeps its
+    // start, where it says which device it is.
+    const addr = (t: string, cls: string, attrs = "") =>
+      /^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?$/.test(t)
+        ? `<span class="${cls} shost-ip"${attrs}><bdi>${markTerms(t, this.terms)}</bdi></span>`
+        : `<span class="${cls}"${attrs}>${markTerms(t, this.terms)}</span>`;
+    if (!user) return addr(rest, "shost", " data-i18n-skip");
+    return `<span class="shost addr-split" data-i18n-skip><span class="addr-user">${markTerms(user, this.terms)}</span>${addr(rest, "addr-host")}</span>`;
+  }
+
   private alerted(node: FolderNode): boolean {
     return node.sessions.some((s) => deviceAlert(s.host)) || [...node.children.values()].some((c) => this.alerted(c));
   }
@@ -457,8 +471,9 @@ export class Sidebar {
         html.push(`<div class="session-row${this.picked.has(s.id) ? " selected" : ""}" data-session="${s.id}" data-own-tip draggable="true"
             style="--depth:${depth};--proto:${p.color}">
             <span class="proto-tag" data-i18n-skip>${p.badge}</span>
-            <span class="srow-text"><span class="sname" data-i18n-skip>${markTerms(s.name, this.terms)}</span><span class="shost" data-i18n-skip>${markTerms(endpoint(s), this.terms)}</span></span>
+            <span class="srow-text"><span class="sname" data-i18n-skip>${markTerms(s.name, this.terms)}</span>${this.addressHtml(s)}</span>
             ${this.openTabs.has(s.id) ? `<span class="row-open ${this.openTabs.get(s.id)}" title="${esc(`탭이 열려 있음 · ${STATE_TEXT[this.openTabs.get(s.id)!]}`)}"></span>` : ""}
+            ${isProduction(s) ? `<span class="row-prod" title="운영 서버로 표시한 세션">운영</span>` : ""}
             ${s.pinned ? `<span class="row-pin" title="홈 화면에 고정됨">${icon("Pin", 12)}</span>` : ""}
             ${deviceAlert(s.host) ? `<span class="row-alert" title="${esc(deviceAlert(s.host)!)}">${icon("TriangleAlert", 12)}</span>` : ""}
             <button class="row-go" data-go title="연결" tabindex="-1">${icon("Play", 13)}</button></div>`);
@@ -495,7 +510,7 @@ export class Sidebar {
           : this.query
           ? `<div class="tree-empty">${icon("Search", 22)}<p>"${esc(userText(this.searchText() || this.query))}"와 일치하는 세션이 없습니다</p>${
               this.searchDefaults() ? `<button class="btn btn-sm" data-new-from-search>${icon("Plus", 14)}이 주소로 새 세션 만들기…</button>` : ""
-            }<button class="btn btn-sm" data-clear-search>${icon("X", 14)}검색 지우기</button></div>`
+            }${this.switchedSearch()}<button class="btn btn-sm" data-clear-search>${icon("X", 14)}검색 지우기</button></div>`
           : `<div class="tree-empty">${icon("Server", 26)}<p>저장된 세션이 없습니다</p>
                <button class="btn btn-primary btn-sm" data-first>${icon("Plus", 14)}첫 세션 만들기</button>
                <button class="btn btn-sm" data-import>${icon("Download", 14)}다른 프로그램에서 가져오기</button></div>`,
@@ -523,6 +538,7 @@ export class Sidebar {
     this.tree.querySelector("[data-first]")?.addEventListener("click", () => this.actions.edit(null));
     this.tree.querySelector("[data-new-from-search]")?.addEventListener("click", () => this.newFromSearch());
     this.tree.querySelector("[data-clear-search]")?.addEventListener("click", () => this.clearSearch());
+    this.tree.querySelector<HTMLElement>("[data-search-other]")?.addEventListener("click", (e) => this.searchFor((e.currentTarget as HTMLElement).dataset.searchOther!));
     this.tree.querySelector("[data-reset-sessions]")?.addEventListener("click", () => void this.resetSessionList());
     this.tree.querySelector("[data-import]")?.addEventListener("click", async (e) => {
       const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
@@ -812,12 +828,14 @@ export class Sidebar {
       ...(s.protocol === "ssh" ? [{ label: "SFTP 파일 브라우저 열기", icon: "FolderLock", action: () => this.openFileBrowser(s, s) }] : []),
       ...(s.protocol === "telnet" ? [{ label: "FTP 파일 브라우저 열기", icon: "FolderLock", action: () => this.openFileBrowser(s, fileSessionFor(s, "ftp")) }] : []),
       ...(s.protocol !== "serial" && s.protocol !== "tftp" ? [{ label: "연결 확인", icon: "Activity", action: () => void checkReachable(s) }] : []),
+      // Ping, a trace or other ports to its address, as from its connection history.
+      ...(s.protocol !== "serial" ? [{ label: "네트워크 도구로 확인", icon: "Activity", hint: "ping · 포트", action: () => openNetworkTools(s.host) }] : []),
       ...(String(s.options.wolMac ?? "").trim() ? [{ label: "Wake-on-LAN (전원 켜기)", icon: "Power", action: () => void this.wake(s) }] : []),
       // A known one (a noisy device): put away without connecting.
       ...(deviceAlert(s.host) ? [{ label: "경고 표시 지우기", icon: "BellOff", action: () => clearDeviceAlert(s.host) }] : []),
       { label: "주소 복사", icon: "ClipboardList", hint: keyHint("tree.copyAddress"), action: () => void copyAddresses([s]) },
       // Whether there is any record (lastConnect reads the cache; connectHistory would copy the whole log).
-      ...(lastConnect(s.id) ? [{ label: "연결 기록…", icon: "History", action: () => openConnectHistory(s, (x) => this.actions.connect(x)) }] : []),
+      ...(lastConnect(s.id) ? [{ label: "연결 기록…", icon: "History", action: () => openConnectHistory(s, (x) => this.actions.connect(x), (id) => (this.openTabs.has(id) ? () => this.actions.goToTab(id) : null)) }] : []),
       ...this.deviceRenameItems([s]),
       s.pinned
         ? { label: "홈 화면 고정 해제", icon: "PinOff", action: () => void pinSessions([s.id], false) }
@@ -1154,7 +1172,7 @@ export class Sidebar {
             "credentialId",
             "자격 증명",
             `<select name="credentialId" disabled><option value="">사용 안 함 (접속할 때 입력)</option>${creds
-              .map((c) => `<option value="${c.id}" data-i18n-skip title="${c.kind === "key" ? "키" : "비밀번호"}${c.username ? ` · ${esc(c.username)}` : ""}">${esc(c.name)}</option>`)
+              .map((c) => `<option value="${c.id}" data-i18n-skip title="${esc(tr(c.kind === "key" ? "키" : "비밀번호"))}${c.username ? ` · ${esc(c.username)}` : ""}">${esc(c.name)}</option>`)
               .join("")}</select>`,
           )}
           ${row("folder", "폴더", `<input name="folder" list="bx-folders-edit" autocomplete="off" spellcheck="false" placeholder="비우면 최상위" disabled/>`)}
@@ -1322,7 +1340,32 @@ export class Sidebar {
     if (ok) await removeSession(s.id);
   }
 
-  private async newFolder(parent: string) {
+  /** The import/export menu, under its button (or, with the sidebar folded
+   * away, at the top left of the window: opened from the command palette). */
+  async importExportMenu() {
+    const btn = this.root.querySelector<HTMLElement>('[data-a="more"]');
+    const r = btn?.getBoundingClientRect();
+    const [x, y] = r && r.width ? [r.left, r.bottom + 4] : [16, 56];
+    const mod = await import("./importExport").catch((err) => void toast(errorText(err), "error"));
+    if (!mod) return;
+    const { exportBackup, exportCsv, exportSshConfig, importFromBackup, importMenuItems } = mod;
+    // Grouped under headings: where sessions come from, this app's own
+    // backup (both ways), and files for other programs.
+    contextMenu(x, y, [
+      { label: "다른 프로그램에서 가져오기", heading: true },
+      ...importMenuItems(),
+      "-",
+      { label: "백업", heading: true },
+      { label: "세션 백업 가져오기(JSON)…", icon: "Download", action: () => importFromBackup() },
+      { label: "세션 백업 내보내기(JSON)…", icon: "Save", action: () => exportBackup() },
+      "-",
+      { label: "내보내기", heading: true },
+      { label: "세션 목록 내보내기(CSV)…", icon: "Save", action: () => exportCsv() },
+      { label: "SSH 세션을 OpenSSH 설정으로 내보내기…", icon: "Save", hint: "~/.ssh/config", userHint: true, action: () => exportSshConfig() },
+    ]);
+  }
+
+  async newFolder(parent: string) {
     const res = await promptDialog({
       title: parent ? `"${parent}" 안에 폴더 만들기` : "새 폴더",
       label: "폴더 이름",
@@ -1395,12 +1438,17 @@ export class Sidebar {
       e.preventDefault();
       return void this.nudge(act === "tree.moveUp" ? -1 : 1);
     }
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    // Arrows move one row, Page Up/Down a screenful, Home/End to the first or
+    // last session (Shift extends the selection with each).
+    const step: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, PageDown: 1, PageUp: -1, End: Infinity, Home: -Infinity };
+    if (e.key in step && !e.ctrlKey && !e.altKey && !e.metaKey) {
       e.preventDefault();
       const i = this.selected ? ids.indexOf(this.selected) : -1;
       // Up from the first row goes back to the search box (Down there comes here).
       if (e.key === "ArrowUp" && !e.shiftKey && i === 0) return this.focusSearch();
-      const next = ids[Math.max(0, Math.min(ids.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
+      const page = e.key.startsWith("Page") ? Math.max(1, Math.floor(this.tree.clientHeight / SESSION_H) - 1) : 1;
+      const to = i + step[e.key] * page;
+      const next = ids[Math.max(0, Math.min(ids.length - 1, Number.isFinite(to) ? to : to > 0 ? ids.length - 1 : 0))];
       if (!next) return;
       // Shift+arrow extends the selection from the anchor.
       if (e.shiftKey && this.anchor && ids.includes(this.anchor)) {

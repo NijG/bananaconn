@@ -116,6 +116,10 @@ struct Session {
     last_output: Mutex<Screen>,
     /// Time one character takes on the wire (serial; zero otherwise).
     char_time: Duration,
+    /// The host's character set (Telnet, serial: charset.rs): typed text is
+    /// sent in it, and its output read through `decoder` (None for UTF-8).
+    charset: crate::charset::Charset,
+    decoder: Mutex<Option<crate::charset::Decoder>>,
 }
 
 /// The output a new paste checks first (Session::last_output).
@@ -170,7 +174,15 @@ impl Session {
             paste: Mutex::new(None),
             last_output: Mutex::new(Screen::default()),
             char_time: Duration::ZERO,
+            charset: crate::charset::Charset::Utf8,
+            decoder: Mutex::new(None),
         }
+    }
+
+    fn with_charset(mut self, charset: crate::charset::Charset) -> Self {
+        self.charset = charset;
+        self.decoder = Mutex::new(crate::charset::Decoder::new(charset));
+        self
     }
 
     fn with_char_time(mut self, char_time: Duration) -> Self {
@@ -188,6 +200,7 @@ impl Session {
     }
 
     fn send_input(&self, data: &[u8]) -> std::io::Result<()> {
+        let data = &*self.charset.encode(data);
         match &self.backend {
             Backend::Pty { .. } | Backend::Serial { .. } => self.send_raw(data),
             Backend::Telnet { .. } => self.send_raw(&telnet::encode_input(data)),
@@ -237,6 +250,16 @@ impl Session {
             data.push(b'\r');
             let _ = self.send_input(&data);
         }
+    }
+
+    /// Bytes read from the host: in its character set (a legacy server's
+    /// EUC-KR) turned into UTF-8 before anything else sees them.
+    fn receive(&self, bytes: &[u8], idle: bool) {
+        let text = match self.decoder.lock().unwrap().as_mut() {
+            Some(d) => d.decode(bytes),
+            None => std::borrow::Cow::Borrowed(bytes),
+        };
+        self.deliver(&text, idle);
     }
 
     /// A message of our own (an error), written and flushed at once.
@@ -415,6 +438,10 @@ pub struct OpenRequest {
     /// Empty: automatic (xterm-256color; Telnet falls back to xterm, vt100).
     #[serde(default)]
     pub term_type: String,
+    /// Telnet / serial: the host's character set ("euc-kr"); empty: UTF-8
+    /// (charset.rs; SSH output comes decoded by ssh.exe).
+    #[serde(default)]
+    pub charset: String,
 }
 
 /// The session's terminal type: None for automatic, or a terminfo name.
@@ -507,6 +534,7 @@ pub async fn term_open(
         Some(id) => Some(vault::resolve(&app, id)?),
         None => None,
     };
+    let charset = crate::charset::Charset::parse(&req.charset)?;
     let out = OutPump::start(output);
     let pump = out.clone();
     let opened = match req.protocol.as_str() {
@@ -527,7 +555,7 @@ pub async fn term_open(
             match term_type(&req.term_type).and_then(|t| crate::proxy::auth_for(&app, req.proxy.as_ref()).map(|a| (t, a))) {
                 Ok((term, auth)) => {
                     let route = req.proxy.clone().map(|p| (p, auth));
-                    tauri::async_runtime::spawn_blocking(move || open_telnet(&host, port, &username, cred, rows, cols, term, out, route))
+                    tauri::async_runtime::spawn_blocking(move || open_telnet(&host, port, &username, cred, rows, cols, term, charset, out, route))
                         .await
                         .map_err(|e| e.to_string())
                         .and_then(|r| r)
@@ -537,7 +565,7 @@ pub async fn term_open(
         }
         "serial" => {
             let req2 = req.clone_serial();
-            tauri::async_runtime::spawn_blocking(move || open_serial(&req2.1, &req2.2, out))
+            tauri::async_runtime::spawn_blocking(move || open_serial(&req2.1, &req2.2, charset, out))
                 .await
                 .map_err(|e| e.to_string())
                 .and_then(|r| r)
@@ -577,7 +605,7 @@ fn valid_com_name(name: &str) -> bool {
 /// Read/write timeout of a COM port (see open_serial).
 const SERIAL_POLL: Duration = Duration::from_millis(5);
 
-fn open_serial(port_name: &str, settings: &Option<SerialSettings>, out: Arc<OutPump>) -> Result<Arc<Session>, String> {
+fn open_serial(port_name: &str, settings: &Option<SerialSettings>, charset: crate::charset::Charset, out: Arc<OutPump>) -> Result<Arc<Session>, String> {
     use serialport::{DataBits, FlowControl, Parity, StopBits};
     let name = port_name.trim().to_ascii_uppercase();
     if !valid_com_name(&name) {
@@ -591,7 +619,7 @@ fn open_serial(port_name: &str, settings: &Option<SerialSettings>, out: Arc<OutP
     let bits = 1 + u32::from(s.data_bits.clamp(5, 8)) + u32::from(matches!(s.parity.as_str(), "odd" | "even")) + u32::from(s.stop_bits.clamp(1, 2));
     let char_time = Duration::from_secs_f64(f64::from(bits) / f64::from(s.baud));
     if s.io != "compat" {
-        return open_serial_async(&name, &s, char_time, out);
+        return open_serial_async(&name, &s, char_time, charset, out);
     }
     let data_bits = match s.data_bits {
         5 => DataBits::Five,
@@ -639,7 +667,8 @@ fn open_serial(port_name: &str, settings: &Option<SerialSettings>, out: Arc<OutP
             Vec::new(),
             out,
         )
-        .with_char_time(char_time),
+        .with_char_time(char_time)
+        .with_charset(charset),
     );
 
     let rs = session.clone();
@@ -649,7 +678,7 @@ fn open_serial(port_name: &str, settings: &Option<SerialSettings>, out: Arc<OutP
         while !closed.load(std::sync::atomic::Ordering::Relaxed) {
             match reader.read(&mut buf) {
                 Ok(0) => {}
-                Ok(n) => rs.deliver(&buf[..n], n < buf.len()),
+                Ok(n) => rs.receive(&buf[..n], n < buf.len()),
                 Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {}
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 // Unplugged USB adapter, driver error: the session ends.
@@ -681,7 +710,7 @@ fn port_error(name: &str, kind: std::io::ErrorKind, e: &dyn std::fmt::Display) -
 
 /// A COM port with overlapped I/O (comport.rs): the reader waits for bytes
 /// without polling and a keystroke never waits for it. Closing cancels both.
-fn open_serial_async(name: &str, s: &SerialSettings, char_time: Duration, out: Arc<OutPump>) -> Result<Arc<Session>, String> {
+fn open_serial_async(name: &str, s: &SerialSettings, char_time: Duration, charset: crate::charset::Charset, out: Arc<OutPump>) -> Result<Arc<Session>, String> {
     use std::sync::atomic::Ordering;
     let line = crate::comport::Line { baud: s.baud, data_bits: s.data_bits, parity: s.parity.clone(), stop_bits: s.stop_bits, flow: s.flow.clone() };
     let port = Arc::new(crate::comport::ComPort::open(name, &line).map_err(|e| port_error(name, e.kind(), &e))?);
@@ -718,7 +747,8 @@ fn open_serial_async(name: &str, s: &SerialSettings, char_time: Duration, out: A
             Vec::new(),
             out,
         )
-        .with_char_time(char_time),
+        .with_char_time(char_time)
+        .with_charset(charset),
     );
     let rs = session.clone();
     let reader = std::thread::spawn(move || {
@@ -727,7 +757,7 @@ fn open_serial_async(name: &str, s: &SerialSettings, char_time: Duration, out: A
         loop {
             match port.read(&mut buf) {
                 Ok(0) => {}
-                Ok(n) => rs.deliver(&buf[..n], n < buf.len()),
+                Ok(n) => rs.receive(&buf[..n], n < buf.len()),
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => break,
                 // Unplugged USB adapter, driver error: the session ends.
                 Err(e) => {
@@ -1090,6 +1120,93 @@ pub async fn known_host_forget(host: String, port: u16, username: String) -> Res
     .map_err(|e| e.to_string())?
 }
 
+/// One line of ~/.ssh/known_hosts: a server whose key the user trusted.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KnownHost {
+    /// The line's host patterns as written ("10.0.0.5", "[db]:2222,10.0.0.9");
+    /// empty for a hashed line (HashKnownHosts), whose names cannot be read.
+    hosts: String,
+    hashed: bool,
+    /// "@cert-authority" or "@revoked", else empty.
+    marker: String,
+    key_type: String,
+    /// "SHA256:…" as a connection prompt shows it; empty when the key is not readable.
+    fingerprint: String,
+    line: usize,
+}
+
+/// The servers recorded in ~/.ssh/known_hosts, for the list in the security
+/// settings. Read only: a removal goes through `known_hosts_remove`.
+#[tauri::command]
+pub async fn known_hosts_list() -> Result<Vec<KnownHost>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let file = crate::remote::known_hosts_path();
+        match std::fs::read(&file) {
+            Ok(bytes) => Ok(parse_known_hosts(&String::from_utf8_lossy(&bytes))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(format!("known_hosts 파일을 읽을 수 없습니다: {e}")),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn parse_known_hosts(text: &str) -> Vec<KnownHost> {
+    let mut out = Vec::new();
+    for (i, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let mut first = parts.next().unwrap_or_default();
+        let mut marker = "";
+        if first.starts_with('@') {
+            marker = first;
+            first = parts.next().unwrap_or_default();
+        }
+        let (Some(key_type), Some(blob)) = (parts.next(), parts.next()) else { continue };
+        let hashed = first.starts_with("|1|");
+        let fingerprint = russh::keys::PublicKey::from_openssh(&format!("{key_type} {blob}"))
+            .map(|k| k.fingerprint(russh::keys::HashAlg::Sha256).to_string())
+            .unwrap_or_default();
+        out.push(KnownHost {
+            hosts: if hashed { String::new() } else { first.to_string() },
+            hashed,
+            marker: marker.to_string(),
+            key_type: key_type.to_string(),
+            fingerprint,
+            line: i + 1,
+        });
+    }
+    out
+}
+
+/// Remove the named servers' lines from ~/.ssh/known_hosts (the list's
+/// "지우기", which the user confirmed): each name exactly as the file has it
+/// ("10.0.0.5", "[db]:2222"), with no lookup in ~/.ssh/config, so only the
+/// line chosen goes. True when one was there.
+#[tauri::command]
+pub async fn known_hosts_remove(names: Vec<String>) -> Result<bool, String> {
+    for n in &names {
+        // Wildcards and negations are patterns, which ssh-keygen -R does not take.
+        if n.contains(['*', '?', '!']) {
+            return Err(format!("패턴으로 적힌 항목은 지울 수 없습니다: {n}"));
+        }
+        safe_token(n, "호스트", "")?;
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = crate::remote::known_hosts_path();
+        if !file.is_file() || names.is_empty() {
+            return Ok(false);
+        }
+        forget_known_host(&file, &names)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 fn open_ssh(app: &AppHandle, req: &OpenRequest, cred: Option<vault::Resolved>, out: Arc<OutPump>) -> Result<Arc<Session>, String> {
     safe_token(&req.host, "호스트", "")?;
     let forwards = forward_args(&req.forwards)?;
@@ -1250,6 +1367,7 @@ fn open_telnet(
     rows: u16,
     cols: u16,
     term: Option<String>,
+    charset: crate::charset::Charset,
     out: Arc<OutPump>,
     proxy: Option<(crate::proxy::ProxyConfig, crate::proxy::Auth)>,
 ) -> Result<Arc<Session>, String> {
@@ -1330,7 +1448,8 @@ fn open_telnet(
         spawn_writer(stream),
         rules,
         out,
-    ));
+    )
+    .with_charset(charset));
 
     let rs = session.clone();
     std::thread::spawn(move || {
@@ -1368,7 +1487,7 @@ fn open_telnet(
                     let _ = rs.send_raw(&telnet::naws(c, r));
                 }
             }
-            rs.deliver(&feed.data, n < buf.len());
+            rs.receive(&feed.data, n < buf.len());
         }
         rs.out.finish(code);
     });
@@ -1725,6 +1844,20 @@ mod tests {
     }
 
     #[test]
+    fn known_hosts_lines_are_read() {
+        let text = "# comment\n\n10.0.0.5 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n\
+                    |1|abc=|def= ssh-rsa AAAAB3NzaC1yc2E=\n@cert-authority *.corp ssh-ed25519 broken\n[db]:2222,10.0.0.9 ssh-ed25519\n";
+        let list = super::parse_known_hosts(text);
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].hosts, "10.0.0.5");
+        assert_eq!(list[0].line, 3);
+        assert!(list[0].fingerprint.starts_with("SHA256:"), "{}", list[0].fingerprint);
+        assert!(list[1].hashed && list[1].hosts.is_empty() && list[1].fingerprint.is_empty());
+        assert_eq!(list[2].marker, "@cert-authority");
+        assert_eq!(list[2].hosts, "*.corp");
+    }
+
+    #[test]
     fn known_host_names_follow_openssh() {
         assert_eq!(super::known_host_name("10.0.0.5", 22), "10.0.0.5");
         assert_eq!(super::known_host_name("web.lan", 2222), "[web.lan]:2222");
@@ -1892,5 +2025,59 @@ mod folder_tests {
         assert_eq!(std::fs::read_to_string(dir.join("logs").join("b.log")).unwrap(), "term");
         assert!(!base.join("BananaTerm").exists());
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+/// A Telnet host in EUC-KR, end to end through open_telnet: its output (a
+/// character cut between two writes too) reaches the page as UTF-8, and
+/// Korean typed in the tab reaches the host in EUC-KR.
+#[cfg(test)]
+mod charset_tests {
+    use std::io::{Read, Write};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+    use tauri::ipc::{Channel, InvokeResponseBody};
+
+    #[test]
+    fn telnet_host_in_euc_kr() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (got_tx, got_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let host = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            // "hi 안녕\r\n": 안 = BE C8, 녕 = B3 E7, the first one cut in two.
+            s.write_all(&[b'h', b'i', b' ', 0xBE]).unwrap();
+            s.flush().unwrap();
+            std::thread::sleep(Duration::from_millis(80));
+            s.write_all(&[0xC8, 0xB3, 0xE7, b'\r', b'\n']).unwrap();
+            s.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+            let (mut seen, mut buf, start) = (Vec::new(), [0u8; 256], Instant::now());
+            while start.elapsed() < Duration::from_secs(5) && !seen.windows(4).any(|w| w == [0xC7, 0xD1, 0xB1, 0xDB]) {
+                if let Ok(n) = s.read(&mut buf) {
+                    seen.extend_from_slice(&buf[..n]);
+                }
+            }
+            got_tx.send(seen).unwrap();
+        });
+        let shown = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let sink = shown.clone();
+        let channel = Channel::new(move |body| {
+            if let InvokeResponseBody::Raw(bytes) = body {
+                sink.lock().unwrap().extend_from_slice(&bytes);
+            }
+            Ok(())
+        });
+        let out = super::OutPump::start(channel);
+        let session = super::open_telnet("127.0.0.1", port, "", None, 24, 80, None, crate::charset::Charset::EucKr, out, None).unwrap();
+        let start = Instant::now();
+        while !String::from_utf8_lossy(&shown.lock().unwrap()).contains("hi 안녕\r\n") {
+            assert!(start.elapsed() < Duration::from_secs(5), "shown: {:?}", String::from_utf8_lossy(&shown.lock().unwrap()));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // "한글" typed: 한 = C7 D1, 글 = B1 DB.
+        session.send_input("한글\r".as_bytes()).unwrap();
+        let seen = got_rx.recv_timeout(Duration::from_secs(6)).unwrap();
+        assert!(seen.windows(4).any(|w| w == [0xC7, 0xD1, 0xB1, 0xDB]), "host got {seen:02X?}");
+        host.join().unwrap();
     }
 }

@@ -238,7 +238,16 @@ export class EditorView implements View {
    * new endings). */
   private savedRaw = "";
   private saving = false;
-  private isDirty = false;
+  private dirtyNow = false;
+  /** Unsaved changes; Save stands out (the primary button) only then, so a
+   * file opened just to read does not look as if it needed saving. */
+  private get isDirty() {
+    return this.dirtyNow;
+  }
+  private set isDirty(on: boolean) {
+    this.dirtyNow = on;
+    this.el?.querySelector('[data-act="save"]')?.classList.toggle("btn-primary", on);
+  }
   private dirtyTimer = 0;
   private disposed = false;
   private wrap = new Compartment();
@@ -298,7 +307,7 @@ export class EditorView implements View {
            <button class="tool" data-act="check" title="저장된 파일을 서버에서 문법 검사 (터미널에 명령 넣기)" hidden>${icon("ShieldCheck", 15)}</button>
            <button class="tool" data-act="reload" title="서버에서 다시 읽기">${icon("RefreshCw", 15)}</button>
            <button class="tool" data-act="local" title="내 PC에 다른 이름으로 저장">${icon("Download", 15)}</button>
-           <button class="btn btn-sm btn-primary" data-act="save" title="서버에 저장 (Ctrl+S)">${icon("Save", 14)}<span>저장</span></button>
+           <button class="btn btn-sm" data-act="save" title="서버에 저장 (Ctrl+S)">${icon("Save", 14)}<span>저장</span></button>
          </div>
        </div>
        <div class="editor-host"></div>

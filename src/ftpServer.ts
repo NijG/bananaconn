@@ -6,7 +6,7 @@ import { api, on, pickFolder, type FtpServerConfig, type FtpServerStatus } from 
 import { writeClipboard } from "./clipboard";
 import { icon } from "./icons";
 import { errorText, esc, flagField, modal, toast } from "./ui";
-import { userText } from "./i18n";
+import { tr, userText } from "./i18n";
 import { saveLocal } from "./store";
 
 export interface LogEntry {
@@ -48,7 +48,10 @@ export function logRenderer(box: HTMLElement, kinds: Record<string, [string, str
               : ""
           }</div>`;
   };
+  // The box's "지우기": off while there is nothing to clear.
+  const clear = box.closest(".ftpd-log-box")?.querySelector<HTMLButtonElement>("[data-clear]");
   return (log: LogEntry[]) => {
+    if (clear) clear.disabled = !log.length;
     if (!log.length) {
       if (!box.querySelector(".ftpd-empty")) box.innerHTML = emptyHtml;
       return;
@@ -260,7 +263,7 @@ export function openFtpServer() {
     }
     let html: string;
     if (!status) {
-      html = `<div class="ftpd-off"><span class="sb-dot idle"></span><b>중지됨</b><span class="muted">폴더를 고르고 서버를 시작하세요.</span></div>`;
+      html = `<div class="ftpd-off"><span class="sb-dot idle"></span><b>중지됨</b><span class="muted">${field("root").value.trim() ? "설정을 확인하고 서버 시작을 누르세요." : "폴더를 고르고 서버를 시작하세요."}</span></div>`;
     } else {
       const s = status;
       html = `<div class="ftpd-on"><span class="sb-dot connected"></span><b>실행 중</b>
@@ -269,7 +272,8 @@ export function openFtpServer() {
           .map((a) => `<button type="button" class="ftpd-addr" data-addr="${esc(a)}" title="주소 복사">${icon("Copy", 13)}<code>${esc(a)}</code></button>`)
           .join("")}</div>
         ${s.addresses.some(isPublicAddress) ? `<p class="ftpd-public">${icon("ShieldAlert", 14)}이 PC는 공인 IP를 쓰고 있어 방화벽이 허용하면 인터넷 어디에서나 접속을 시도할 수 있습니다. 필요할 때만 켜 두세요.</p>` : ""}
-        <p class="muted small">계정: <code data-i18n-skip>${esc(s.username || "anonymous")}</code>${s.anonymous && s.username ? " 또는 <code>anonymous</code>" : ""}</p>
+        <p class="muted small ftpd-account"><span>계정: <code data-i18n-skip>${esc(s.username || "anonymous")}</code>${s.anonymous && s.username ? " 또는 <code>anonymous</code>" : ""}</span>
+          <button type="button" class="btn btn-sm" data-copy-login>${icon("ClipboardList", 13)}접속 정보 복사</button></p>
         ${deviceCommands(s)}`;
     }
     if (html !== drawnState) {
@@ -282,6 +286,17 @@ export function openFtpServer() {
     if (cmd) {
       await writeClipboard(cmd.dataset.cmd!);
       return void toast("명령을 복사했습니다", "success", 1600);
+    }
+    // What someone else needs to connect, in one go: the first address (the
+    // one for other PCs when they are allowed), the account and its password
+    // (this run's, kept only in memory: left out when not known, after a page
+    // reload, as its own copy button is then off). Labels in the screen language.
+    if ((e.target as HTMLElement).closest("[data-copy-login]") && status) {
+      const user = status.username || "anonymous";
+      const lines = [`${tr("주소")}: ${status.addresses[0]}`, `${tr("사용자 이름")}: ${user}`];
+      if (status.username && livePassword) lines.push(`${tr("비밀번호")}: ${livePassword}`);
+      await writeClipboard(lines.join("\n"));
+      return void toast("접속 정보를 복사했습니다", "success", 1600);
     }
     const b = (e.target as HTMLElement).closest<HTMLElement>("[data-addr]");
     if (!b) return;
@@ -299,6 +314,8 @@ export function openFtpServer() {
 
   form.addEventListener("change", renderWarn);
   form.addEventListener("submit", (e) => e.preventDefault());
+  // The stopped state's hint follows the folder field (cheap: drawn only when it changed).
+  field("root").addEventListener("input", () => renderState());
   m.root.querySelector("[data-pick]")!.addEventListener("click", async () => {
     const dir = await pickFolder("공유할 폴더 선택", field("root").value || undefined);
     if (!dir) return;

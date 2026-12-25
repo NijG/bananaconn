@@ -7,7 +7,7 @@
 
 import { icon } from "./icons";
 import { sameHost } from "./ipLinks";
-import { PROTOCOLS, type Protocol, type Session } from "./model";
+import { isProduction, PROTOCOLS, type Protocol, type Session } from "./model";
 import { copyAddresses, writeClipboard } from "./clipboard";
 import { tr } from "./i18n";
 import { keyHint, withKey } from "./keymap";
@@ -15,12 +15,24 @@ import { clearDeviceAlert, deviceAlert } from "./deviceAlerts";
 import { connectEnded, connectFailed, connectStarted, type ConnectEnd } from "./connectLog";
 import { userText } from "./i18nTables";
 import { state, updateSettings, type Snippet } from "./store";
+import { settingLink } from "./settingsPages";
 import { confirmDialog, contextMenu, esc, fitToolbar, h, promptDialog, sheetCell, toast, type MenuItem } from "./ui";
+
+/** From this many open tabs, their list (the tab bar's ⌄) has a search box. */
+const TAB_LIST_FILTER_AT = 6;
 
 export type ViewState = "connecting" | "connected" | "closed" | "error";
 
 /** A time of today as "14:05", of another day as "11-12 14:05", of another
  * year as "2025-11-12 14:05" (a session last used long ago). */
+/** A closed tab's state with when its connection ended ("01:02에 종료됨"); null
+ * for one that never connected or is connected or connecting again. */
+export function endedText(t: Pick<Tab, "ended" | "view">): string | null {
+  const state = t.view.state;
+  if (!t.ended || (state !== "closed" && state !== "error")) return null;
+  return state === "error" ? `${clockAt(t.ended.at)}에 오류로 끊김` : `${clockAt(t.ended.at)}에 종료됨`;
+}
+
 export function clockAt(at: number): string {
   const d = new Date(at);
   const now = new Date();
@@ -59,8 +71,9 @@ export interface StatusInfo {
   logPath?: string | null;
   /** Remote CPU/memory of an SSH tab (status bar monitor). */
   monitor?: MonitorInfo | null;
-  /** The device the monitor recognised ("Cisco IOS-XE 17.06" …). */
-  device?: string;
+  /** The device the monitor recognised: what it is ("Cisco IOS-XE 17.06",
+   * "Red Hat Enterprise Linux release 9.2 (Plow)") and its host name, if read. */
+  device?: { what: string; name?: string };
 }
 
 export type MonitorInfo =
@@ -113,11 +126,19 @@ export interface View {
   /** Send a snippet or play a macro into it, as its snippet menu does (its
    * values asked first; nothing sent while it is not connected). */
   sendSnippet?(s: Snippet): Promise<unknown>;
+  /** Paste text picked outside it (the clipboard history) as the user's own
+   * paste: the same checks (several lines, a login question, risky commands). */
+  pasteAsUser?(text: string): void;
+  /** Its own commands (keymap.ts, terminal scope) the command palette
+   * offers, and doing one: false when it does not apply now. */
+  paletteActions?(): string[];
+  runAction?(act: string): boolean;
   /** How its connection ended, as the view reads it (a terminal knows a
-   * login that never went through from a drop): asked when it stops being
-   * connected or connecting. "closed" for an attempt means the user gave it
-   * up (not a failure); null leaves it to the state it went to. */
-  historyEnd?(): "failed" | "error" | "closed" | null;
+   * login that never went through from a drop, and a connection it closed to
+   * start over): asked when it stops being connected or connecting.
+   * "closed" or "reconnect" for an attempt means it was given up (not a
+   * failure); null leaves it to the state it went to. */
+  historyEnd?(): "failed" | "error" | "closed" | "reconnect" | null;
   /** Not a connection of its own (a file editor in a tab): no connection time, no history. */
   readonly noConnection?: boolean;
   /** The device's own host name, once recognised (a terminal's monitor), for a
@@ -145,6 +166,18 @@ function samePhase(a: View, b: View): boolean {
   return !!kind && kind === b.inputKind?.();
 }
 
+/** The colors a tab can be given (tab menu "탭 이름·색 바꾸기"): key, name,
+ * color. No red, which marks a production server and a device alert. */
+export const TAB_COLORS: [key: string, name: string, color: string][] = [
+  ["", "없음", ""],
+  ["orange", "주황", "#fb923c"],
+  ["yellow", "노랑", "#facc15"],
+  ["green", "초록", "#4ade80"],
+  ["blue", "파랑", "#60a5fa"],
+  ["purple", "보라", "#c084fc"],
+  ["pink", "분홍", "#f472b6"],
+];
+
 export interface Tab {
   id: string;
   session: Session;
@@ -153,6 +186,9 @@ export interface Tab {
   /** A name the user gave this tab (tab menu), shown instead of the view's
    * title while the tab is open. */
   label?: string;
+  /** A color the user gave this tab (tab menu, TAB_COLORS), to tell apart
+   * many tabs of one kind at a glance. While the tab is open. */
+  color?: string;
   /** Stops fitting the view's toolbar (fitToolbar), when the tab closes. */
   unfit?: () => void;
   /** Left out of broadcast input (tab menu): it neither gets what is typed in
@@ -161,6 +197,9 @@ export interface Tab {
   /** When its connection was made (noteConnections): only while connected, so
    * a reconnection (even straight from connected) has its own. Never for TFTP. */
   connectedAt?: number;
+  /** The connection that ended (closed or failed after it was made): from
+   * when to when, said instead of the bare state while the tab stays closed. */
+  ended?: { from: number; at: number };
   /** The state noteConnections last saw, when the current attempt began, and
    * the open connection-history record (connectLog.ts) it started. */
   seenState?: ViewState;
@@ -172,6 +211,10 @@ export interface Tab {
   alertNote?: string;
   /** When that first happened (the tooltip's "· 14:05", as in the session tree). */
   alertAt?: number;
+  /** A long command ended while the tab was out of sight (markDone): what,
+   * in its tooltip, a check before its name until it is seen; and when. */
+  doneNote?: string;
+  doneAt?: number;
 }
 
 export type Layout = "single" | "cols" | "rows" | "grid";
@@ -268,8 +311,15 @@ export class Workspace {
       if (t.session.protocol === "tftp" || t.view.noConnection) continue;
       // Only while connected, from the change that made it: a reconnection
       // (straight from connected to connecting, as "다시 연결" does) has its own.
-      if (t.view.state !== "connected") t.connectedAt = undefined;
-      else if (t.seenState !== "connected" || t.connectedAt === undefined) t.connectedAt = Date.now();
+      if (t.view.state !== "connected") {
+        // Just ended: when ("01:02에 종료됨"), until it connects or tries again.
+        if (t.connectedAt !== undefined && (t.view.state === "closed" || t.view.state === "error")) t.ended = { from: t.connectedAt, at: Date.now() };
+        else if (t.view.state === "connecting") t.ended = undefined;
+        t.connectedAt = undefined;
+      } else {
+        if (t.seenState !== "connected" || t.connectedAt === undefined) t.connectedAt = Date.now();
+        t.ended = undefined;
+      }
       this.noteHistory(t);
     }
   }
@@ -282,13 +332,15 @@ export class Workspace {
     if (was === now || this.quitting) return;
     t.seenState = now;
     const told = now === "connecting" || now === "connected" ? null : (t.view.historyEnd?.() ?? null);
-    // Left connected (closed, an error, or straight to connecting again).
-    if (was === "connected") this.endHistory(t, told ?? (now === "error" ? "error" : "closed"));
+    // Left connected: closed, an error, or straight to connecting again. That
+    // is the view starting over ("다시 연결", an RDP resize): a drop passes
+    // through closed or error first.
+    if (was === "connected") this.endHistory(t, told ?? (now === "error" ? "error" : now === "connecting" ? "reconnect" : "closed"));
     if (now === "connecting") t.attemptAt = Date.now();
     else if (now === "connected") t.logAt = connectStarted(t.session.id, t.session.protocol, Date.now());
     // An attempt that ended unconnected (a view first seen with an error failed
-    // before its tab), unless the user gave it up (as closing its tab does).
-    else if ((was === "connecting" || (was === undefined && now === "error")) && told !== "closed") connectFailed(t.session.id, t.session.protocol, t.attemptAt ?? Date.now());
+    // before its tab), unless it was given up (its tab closed, started over).
+    else if ((was === "connecting" || (was === undefined && now === "error")) && told !== "closed" && told !== "reconnect") connectFailed(t.session.id, t.session.protocol, t.attemptAt ?? Date.now());
   }
 
   /** The app is closing: nothing more goes into the history (a tab finishing
@@ -344,6 +396,25 @@ export class Workspace {
     return tab;
   }
 
+  /** An open tab shown beside the one in front, which keeps the keyboard
+   * (two panes from one): two devices' output side by side from the tab's
+   * menu, without the layout buttons and a click in each pane. */
+  showBeside(id: string) {
+    const front = this.activeTab;
+    if (!front || front.id === id || !this.tabs.some((t) => t.id === id)) return;
+    if (this.layout === "single") this.setLayout("cols");
+    if (!this.slots.includes(id)) {
+      const at = this.slots.indexOf(front.id);
+      // An empty pane first; only then one showing another tab.
+      const empty = this.slots.findIndex((sl, i) => i !== at && !sl);
+      this.slots[empty >= 0 ? empty : this.slots.findIndex((_, i) => i !== at)] = id;
+    }
+    this.focused = Math.max(0, this.slots.indexOf(front.id));
+    this.placeViews();
+    front.view.focus?.();
+    this.changed();
+  }
+
   /** Bring the tab showing this view to the front. */
   focusView(view: View) {
     const tab = this.tabs.find((t) => t.view === view);
@@ -390,7 +461,7 @@ export class Workspace {
           ? undefined
           : () => {
               updateSettings({ confirmClose: false });
-              toast("이제 연결된 탭도 묻지 않고 닫습니다. 설정에서 다시 켤 수 있습니다", "info");
+              toast("이제 연결된 탭도 묻지 않고 닫습니다. 설정에서 다시 켤 수 있습니다", "info", 8000, settingLink("confirmClose"));
             },
       });
       if (!ok) return;
@@ -428,6 +499,16 @@ export class Workspace {
   async closeRight(id: string) {
     const at = this.tabs.findIndex((t) => t.id === id);
     if (at >= 0) await this.closeTabs(this.tabs.slice(at + 1), "오른쪽 탭 모두 닫기");
+  }
+
+  /** The tabs whose connection has ended (closed, or failed): after a network
+   * outage, many at once. A view with no connection (TFTP, a file) is not one. */
+  endedTabs(): Tab[] {
+    return this.tabs.filter((t) => !t.view.noConnection && (t.view.state === "closed" || t.view.state === "error"));
+  }
+
+  async closeEnded() {
+    await this.closeTabs(this.endedTabs(), "연결이 끊긴 탭 모두 닫기");
   }
 
   /** Close several tabs, asking first (titled `title`) when some are
@@ -473,12 +554,16 @@ export class Workspace {
     this.changed();
   }
 
-  /** Called by a terminal view for every keystroke it sends. */
   /** Terminal tabs that receive broadcast input: every connected terminal tab,
    * shown or not (with one pane only the active tab is shown, and broadcast
    * then had nothing to send to). */
   broadcastTargets(): Tab[] {
     return this.tabs.filter((t) => t.view.receiveBroadcast && t.view.state === "connected" && !t.noBroadcast);
+  }
+
+  /** Connected terminal tabs left out of broadcast input ("동시 입력에서 빼기"). */
+  broadcastLeftOut(): number {
+    return this.tabs.filter((t) => t.view.receiveBroadcast && t.view.state === "connected" && t.noBroadcast).length;
   }
 
   /** The other tabs that input typed in `from` is mirrored to (none unless
@@ -598,7 +683,12 @@ export class Workspace {
   }
 
   private highlightFocus() {
-    this.slotEls.forEach((s, i) => s.classList.toggle("focused", i === this.focused && this.slots.length > 1));
+    this.slotEls.forEach((s, i) => {
+      s.classList.toggle("focused", i === this.focused && this.slots.length > 1);
+      // A production server's pane framed in red (model.ts isProduction).
+      const tab = this.tabs.find((t) => t.id === this.slots[i]);
+      s.classList.toggle("production", !!tab && isProduction(tab.session));
+    });
     this.renderTabs();
   }
 
@@ -650,28 +740,39 @@ export class Workspace {
       contextMenu(e.clientX, e.clientY, [
         { label: "다시 연결", icon: "RotateCw", hint: keyHint("tab.reconnect"), action: () => tab.view.reconnect?.(), disabled: !tab.view.reconnect },
         { label: "같은 세션 하나 더 열기", icon: "CopyPlus", hint: keyHint("tab.duplicate") || "더블클릭", action: () => this.duplicateHandler?.(tab.session) },
+        // Another tab, not on screen: beside the one in front (split in two).
+        ...(this.activeTab && this.activeTab !== tab && !this.slots.includes(tab.id)
+          ? [{ label: "지금 보는 탭 옆에 나란히 보기", icon: "Columns2", action: () => this.showBeside(tab.id) }]
+          : []),
+        // In groups a glance finds its way through: the connection, the saved
+        // session behind it, the tab itself (and all of them), closing.
+        "-",
         // The saved session behind the tab; a quick connection can become one
         // (one deleted since cannot be edited).
         !saved && tab.session.id.startsWith("quick-")
           ? { label: "세션으로 저장…", icon: "Save", action: () => this.saveAsHandler?.({ ...tab.session, name: tab.label || tab.view.deviceName?.() || tab.session.name }), disabled: !this.saveAsHandler }
           : { label: "세션 편집…", icon: "Pencil", action: () => saved && this.editHandler?.(saved), disabled: !saved || !this.editHandler },
         { label: "주소 복사", icon: "ClipboardList", action: () => void copyAddresses([tab.session]) },
-        { label: "열린 탭 목록 복사", icon: "Table", hint: keyHint("tab.copyList"), action: () => void this.copyTabTable() },
         ...(this.tabMenuExtra?.(tab.session) ?? []),
+        "-",
         // Not the pencil of "세션 편집…" above: this names only the tab.
-        { label: "탭 이름 바꾸기…", icon: "TextCursorInput", action: () => void this.renameTab(tab) },
+        { label: "탭 이름·색 바꾸기…", icon: "TextCursorInput", action: () => void this.renameTab(tab) },
         // Broadcast to some of the open terminals: the others are left out.
         ...(tab.view.receiveBroadcast
           ? [
               tab.noBroadcast
                 ? { label: "동시 입력에 다시 넣기", icon: "Radio", action: () => this.setNoBroadcast(tab, false) }
-                : { label: "동시 입력에서 빼기", icon: "Ban", action: () => this.setNoBroadcast(tab, true) },
+                : // Off: set aside now for when it is turned on (a production server
+                  // never in the batch), said so rather than "빼기" from nothing.
+                  { label: this.broadcast ? "동시 입력에서 빼기" : "동시 입력을 켜도 이 탭은 빼기", icon: "Ban", action: () => this.setNoBroadcast(tab, true) },
             ]
           : []),
+        { label: "열린 탭 목록 복사", icon: "Table", hint: keyHint("tab.copyList"), action: () => void this.copyTabTable() },
         "-",
         { label: "탭 닫기", icon: "X", hint: keyHint("tab.close"), action: () => this.close(tab.id) },
         { label: "다른 탭 모두 닫기", icon: "X", hint: keyHint("tab.closeOthers"), action: () => this.closeOthers(tab.id), disabled: this.tabs.length < 2 },
         { label: "오른쪽 탭 모두 닫기", icon: "X", action: () => this.closeRight(tab.id), disabled: this.tabs.indexOf(tab) === this.tabs.length - 1 },
+        { label: "연결이 끊긴 탭 모두 닫기", icon: "Unplug", hint: keyHint("tab.closeEnded"), action: () => void this.closeEnded(), disabled: !this.endedTabs().length },
         // Next to the closing: the way back after closing one too many.
         { label: "닫은 탭 다시 열기", icon: "Undo2", hint: keyHint("tab.reopenClosed"), action: () => void this.reopenLastClosed(), disabled: !this.recentlyClosed(1).length },
       ]);
@@ -692,7 +793,7 @@ export class Workspace {
       ["이름", "프로토콜", "주소", "상태", "연결 시각", "장비"].map(tr),
       ...this.tabs.map((t) => {
         const st = t.view.status();
-        return [titles.get(t.id) ?? t.view.title(), PROTOCOLS[t.session.protocol].label, st.endpoint, tr(STATE_TEXT[t.view.state]), t.connectedAt ? sheetTime(t.connectedAt) : "", tr(st.device ?? "")];
+        return [titles.get(t.id) ?? t.view.title(), PROTOCOLS[t.session.protocol].label, st.endpoint, tr(STATE_TEXT[t.view.state]), t.connectedAt ? sheetTime(t.connectedAt) : "", st.device ? tr([st.device.what, st.device.name].filter(Boolean).join(" · ")) : ""];
       }),
     ];
     await writeClipboard(rows.map((r) => r.map(cell).join("\t")).join("\n"));
@@ -703,21 +804,29 @@ export class Workspace {
     tab.noBroadcast = out || undefined;
     this.changed();
     const name = userText(this.tabTitles().get(tab.id) ?? tab.view.title());
-    toast(out ? `${name}: 동시 입력에서 뺐습니다` : `${name}: 동시 입력에 다시 넣었습니다`, "info", 2500);
+    toast(out ? (this.broadcast ? `${name}: 동시 입력에서 뺐습니다` : `${name}: 동시 입력을 켜도 이 탭에는 보내지 않습니다`) : `${name}: 동시 입력에 다시 넣었습니다`, "info", 2500);
   }
 
   /** Give a tab a name of its own (empty: back to the session's). */
   private async renameTab(tab: Tab) {
+    const now = tab.color ?? "";
+    const swatches = TAB_COLORS.map(
+      ([key, name, color]) =>
+        `<label class="tab-color-pick" title="${esc(name)}"><input type="radio" name="tabColor" value="${key}"${key === now ? " checked" : ""} aria-label="${esc(name)}"/><span${color ? ` style="--swatch:${color}"` : ""}>${key ? "" : icon("Ban", 14)}</span></label>`,
+    ).join("");
     const res = await promptDialog({
-      title: "탭 이름 바꾸기",
+      title: "탭 이름·색 바꾸기",
       label: "탭 이름",
       value: tab.label ?? tab.view.title(),
       confirm: "바꾸기",
-      extra: `<p class="muted small">비우면 원래 이름으로 돌아갑니다. 바꾼 이름은 탭을 닫을 때까지만 유지됩니다.</p>`,
+      extra: `<fieldset class="field tab-color-field"><legend>탭 색</legend><div class="tab-color-row">${swatches}</div></fieldset>
+        <p class="muted small">이름을 비우면 원래 이름으로 돌아갑니다. 바꾼 이름과 색은 탭을 닫을 때까지만 유지됩니다.</p>`,
     });
     if (!res || !this.tabs.includes(tab)) return;
     const name = res.value.trim();
     tab.label = name && name !== tab.view.title() ? name : undefined;
+    const picked = res.form.querySelector<HTMLInputElement>("input[name=tabColor]:checked")?.value ?? "";
+    tab.color = TAB_COLORS.some(([key]) => key && key === picked) ? picked : undefined;
     this.changed();
   }
 
@@ -792,6 +901,34 @@ export class Workspace {
     return titles;
   }
 
+  /** How much of each tab's title (by tab id) starts the same as another
+   * tab's, cut back to where a word or number begins: "SW-CORE-" of
+   * "SW-CORE-01" with "SW-CORE-02" open. The tab bar lets that part give way
+   * first when tabs get narrow, so what tells them apart stays in sight. 0:
+   * nothing shared. Sorted, each title meets its longest match beside it. */
+  private sharedHeads(titles: Map<string, string>): Map<string, number> {
+    const ids = [...titles.keys()].sort((a, b) => {
+      const x = titles.get(a)!;
+      const y = titles.get(b)!;
+      return x < y ? -1 : x > y ? 1 : 0;
+    });
+    const same = (a: string, b: string) => {
+      let i = 0;
+      while (i < a.length && i < b.length && a[i] === b[i]) i++;
+      return i;
+    };
+    const heads = new Map<string, number>();
+    ids.forEach((id, k) => {
+      const s = titles.get(id)!;
+      const n = Math.max(k > 0 ? same(s, titles.get(ids[k - 1])!) : 0, k + 1 < ids.length ? same(s, titles.get(ids[k + 1])!) : 0);
+      // Back to a start: after a separator, or a number after letters ("web" | "2").
+      let i = Math.min(n, s.length - 1);
+      while (i > 0 && !(/[\s\-_.\/:@(\[]/.test(s[i - 1]) || (/\p{L}/u.test(s[i - 1]) && /\d/.test(s[i])))) i--;
+      heads.set(id, i >= 3 ? i : 0);
+    });
+    return heads;
+  }
+
   /** Of the tabs `match` picks, the one to go to: the most live (STATE_RANK;
    * a connected one before a closed one), the first in the bar among equals. */
   liveTab(match: (t: Tab) => boolean): Tab | undefined {
@@ -814,11 +951,15 @@ export class Workspace {
         userLabel: true,
         icon: t.id === active ? "Check" : PROTOCOLS[t.session.protocol].icon,
         hint: `${PROTOCOLS[t.session.protocol].label} · ${STATE_TEXT[t.view.state]}`,
+        // Found by its address too ("10.0.1.9"), not only by its name.
+        search: `${t.session.host} ${t.session.username ?? ""}`,
         action: () => {
           this.activate(t.id);
           t.el.scrollIntoView({ block: "nearest", inline: "nearest" });
         },
       })),
+      // A few tabs are read at a glance; more are found by typing.
+      { filter: this.tabs.length >= TAB_LIST_FILTER_AT ? "탭 이름·주소로 찾기" : undefined },
     );
   }
 
@@ -832,9 +973,11 @@ export class Workspace {
   private renderTabs() {
     const active = this.slots[this.focused];
     const titles = this.tabTitles();
+    const heads = this.sharedHeads(titles);
     for (const t of this.tabs) {
       const p = PROTOCOLS[t.session.protocol];
       const title = titles.get(t.id)!;
+      const head = heads.get(t.id) ?? 0;
       const shownElsewhere = this.slots.includes(t.id) && t.id !== active;
       // Seen once in front.
       if (t.id === active) {
@@ -842,6 +985,8 @@ export class Workspace {
         // Its device looked at: off the session tree's marks too.
         clearDeviceAlert(t.session.host);
       }
+      // Seen: in front or in another visible pane.
+      if (t.id === active || shownElsewhere) t.doneNote = undefined;
       // Marked when what is typed in the active tab reaches it (see mirrorTargets).
       const from = this.activeTab?.view;
       // Not a tab left out, and nothing at all while the tab typed in is one.
@@ -850,14 +995,19 @@ export class Workspace {
       const closeTip = closeKey ? `탭 닫기 (${closeKey}) · 마우스 가운데 버튼으로 탭을 눌러도 닫힙니다` : "탭 닫기 · 마우스 가운데 버튼으로 탭을 눌러도 닫힙니다";
       const receives =
         this.broadcast && !!t.view.receiveBroadcast && t.view.state === "connected" && !t.noBroadcast && !this.activeTab?.noBroadcast && (!from || samePhase(t.view, from));
-      t.el.className = `tab state-${t.view.state}${t.id === active ? " active" : ""}${shownElsewhere ? " visible" : ""}${receives ? " broadcasting" : ""}${this.broadcast && t.noBroadcast ? " no-broadcast" : ""}${t.alertNote ? " device-alert" : ""}`;
+      t.el.className = `tab state-${t.view.state}${t.id === active ? " active" : ""}${shownElsewhere ? " visible" : ""}${receives ? " broadcasting" : ""}${this.broadcast && t.noBroadcast ? " no-broadcast" : ""}${t.alertNote ? " device-alert" : ""}${t.doneNote ? " done-unseen" : ""}${isProduction(t.session) ? " production" : ""}`;
       t.el.style.setProperty("--proto", p.color);
+      const tint = TAB_COLORS.find(([key]) => key && key === t.color)?.[2];
+      if (tint) t.el.style.setProperty("--tab-color", tint);
+      else t.el.style.removeProperty("--tab-color");
+      t.el.classList.toggle("colored", !!tint);
       // The address is the user's: kept as written in the translated tooltip.
-      t.el.title = `${p.label} · ${userText(t.view.status().endpoint)}${t.connectedAt ? ` · ${clockAt(t.connectedAt)}부터 연결됨` : ""}${t.noBroadcast ? " · 동시 입력에서 뺌" : ""}${t.alertNote ? ` · ${t.alertNote} · ${new Date(t.alertAt ?? Date.now()).toTimeString().slice(0, 5)}` : ""}`;
+      // The whole name first: the bar may show only its end.
+      t.el.title = `${userText(title)} · ${p.label} · ${userText(t.view.status().endpoint)}${isProduction(t.session) ? " · 운영 서버" : ""}${t.connectedAt ? ` · ${clockAt(t.connectedAt)}부터 연결됨` : t.view.state !== "connected" ? ` · ${endedText(t) ?? STATE_TEXT[t.view.state]}` : ""}${t.noBroadcast ? " · 동시 입력에서 뺌" : ""}${t.alertNote ? ` · ${t.alertNote} · ${new Date(t.alertAt ?? Date.now()).toTimeString().slice(0, 5)}` : ""}${t.doneNote ? ` · ${t.doneNote} · ${clockAt(t.doneAt ?? Date.now())}` : ""}`;
       // The protocol shows as the dot's color and in the tooltip; the label
       // itself cost too much width with many tabs open.
-      const html = `<span class="tab-dot"></span>
-        <span class="tab-title" data-i18n-skip>${esc(title)}</span>
+      const html = `<span class="tab-dot"></span>${t.doneNote ? `<span class="tab-done">${icon("Check", 12)}</span>` : ""}
+        ${head ? `<span class="tab-title split" data-i18n-skip><span class="tab-title-head">${esc(title.slice(0, head))}</span><span class="tab-title-tail">${esc(title.slice(head))}</span></span>` : `<span class="tab-title" data-i18n-skip>${esc(title)}</span>`}
         <span class="tab-badge" hidden></span>
         <button class="tab-close" data-close title="${esc(closeTip)}">${icon("X", 13)}</button>`;
       if (t.el.dataset.html !== html) {
@@ -934,6 +1084,16 @@ export class Workspace {
     }
     if (marked) this.renderTabs();
     return false;
+  }
+
+  /** A long command ended in this view's tab (`note`: what, an app phrase):
+   * the tab marked until it is seen, unless it is on screen now. */
+  markDone(view: View, note: string) {
+    const t = this.tabs.find((x) => x.view === view);
+    if (!t || this.slots.includes(t.id)) return;
+    t.doneNote = note;
+    t.doneAt = Date.now();
+    this.renderTabs();
   }
 
   /** A view's badge changed (a timer ticking): that tab's mark only, not the

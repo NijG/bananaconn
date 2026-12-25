@@ -23,6 +23,12 @@ export function esc(s: unknown): string {
     .replace(/'/g, "&#39;");
 }
 
+/** A path as HTML that wraps after its separators ("…\logs\" then the
+ * name), not mid-name ("web01_2026122" / "5_0400.log"); <wbr> adds nothing to a copy. */
+export function pathHtml(p: string): string {
+  return esc(p).replace(/[\\/]/g, "$&<wbr>");
+}
+
 export function h<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   attrs: Record<string, string> = {},
@@ -90,19 +96,52 @@ const TOAST_ICON: Record<ToastKind, string> = {
  * trigger, a broadcast to many tabs) cannot fill the screen. */
 const TOAST_MAX = 5;
 
+/** A toast on screen that the same message may join: how to close it, its
+ * timer and how many times it has been said. */
+const shownToasts = new WeakMap<HTMLElement, { close: () => void; timer: number; times: number }>();
+
 /** `action`: a button in the toast (clicking it closes the toast and runs it). */
+/** A view bar's address (model endpointParts): the user name apart, so a
+ * narrow bar hides it whole and keeps the host, which tells the device; the
+ * whole address in its tooltip (the status bar shows it too). */
+export function viewEndpointHtml({ user, rest }: { user: string; rest: string }): string {
+  const title = ` title="${esc(user + rest)}"`;
+  return user
+    ? `<span class="view-endpoint addr-split" data-i18n-skip${title}><span class="addr-user">${esc(user)}</span><span class="addr-host">${esc(rest)}</span></span>`
+    : `<span class="view-endpoint" data-i18n-skip${title}>${esc(rest)}</span>`;
+}
+
 export function toast(message: string, kind: ToastKind = "info", ms = 3800, action?: { label: string; run: () => void }) {
   let host = document.getElementById("toasts");
   if (!host) {
     host = h("div", { id: "toasts" });
     document.body.appendChild(host);
   }
+  // The same message again while it is still shown (one device found in five
+  // tabs opened at once, an error repeated): that toast counts it ("×3") and
+  // stays its full time again, instead of a stack of copies. Not one with a
+  // button: each may act on something else.
+  const key = `${kind}\n${message}`;
+  if (!action)
+    for (const c of host.children) {
+      const same = c instanceof HTMLElement && c.dataset.key === key && !c.dataset.closing ? shownToasts.get(c) : undefined;
+      if (!same) continue;
+      same.times++;
+      let count = c.querySelector(".toast-count");
+      if (!count) c.appendChild((count = h("span", { class: "toast-count" })));
+      count.textContent = `×${same.times}`;
+      clearTimeout(same.timer);
+      same.timer = window.setTimeout(same.close, ms);
+      return same.close;
+    }
   // Drop the oldest so the stack stays bounded (a detached node's own timers no-op).
   while (host.children.length >= TOAST_MAX) host.firstElementChild!.remove();
   const t = h("div", { class: `toast toast-${kind}` }, `${icon(TOAST_ICON[kind], 16)}<span>${esc(message)}</span>`);
+  if (!action) t.dataset.key = key;
   host.appendChild(t);
   requestAnimationFrame(() => t.classList.add("show"));
   const close = () => {
+    t.dataset.closing = "1";
     t.classList.remove("show");
     setTimeout(() => t.remove(), 250);
   };
@@ -117,7 +156,7 @@ export function toast(message: string, kind: ToastKind = "info", ms = 3800, acti
     t.appendChild(btn);
   }
   t.addEventListener("click", close);
-  setTimeout(close, ms);
+  shownToasts.set(t, { close, timer: window.setTimeout(close, ms), times: 1 });
   // For a "working…" toast whose job may end before `ms`.
   return close;
 }
@@ -172,8 +211,9 @@ export function listKeys(search: HTMLInputElement, list: HTMLElement, itemSelect
 
 /** A view's toolbar shows its buttons' captions only while they all fit; once
  * they do not, the minor captions go first (".bar-compact": the spans marked
- * "minor", on buttons whose icon is familiar), then the bar goes icon-only
- * (".bar-icons", each button keeps its title), and then (a narrow split) the
+ * "minor", on buttons whose icon is familiar), then the others one by one
+ * from the bar's end ([data-bare], each button keeps its title: a bar a little
+ * too narrow keeps most of them, the first buttons' longest), and then (a narrow split) the
  * last buttons move into a "더 보기" menu at the bar's end, each with its icon,
  * name and key. Measured, not a fixed width: the captions vary (a device's
  * name, a key mode), and buttons that shrank broke their captions over two
@@ -193,11 +233,26 @@ export function fitToolbar(view: HTMLElement): () => void {
   const fit = () => {
     // Off screen (a parked tab): nothing to measure until it is shown.
     if (!bar.clientWidth) return;
-    bar.classList.remove("bar-compact", "bar-icons");
+    bar.classList.remove("bar-compact");
     actions.querySelectorAll("[data-over]").forEach((el) => el.removeAttribute("data-over"));
+    actions.querySelectorAll("[data-bare]").forEach((el) => el.removeAttribute("data-bare"));
     more.removeAttribute("data-need");
     if (over()) bar.classList.add("bar-compact");
-    if (over()) bar.classList.add("bar-icons");
+    if (over()) {
+      // The captions still shown, measured in one pass, then dropped from
+      // the end until the room they free covers what does not fit (the
+      // caption and the gap before it); checked once more after.
+      const captioned = [...actions.querySelectorAll<HTMLElement>(".tool")].flatMap((b) => {
+        const caption = b.querySelector<HTMLElement>(":scope > span");
+        return caption && caption.offsetWidth > 0 ? [{ b, width: caption.offsetWidth + 5 }] : [];
+      });
+      let excess = actions.scrollWidth - actions.clientWidth;
+      for (let i = captioned.length - 1; i >= 0 && excess > 0; i--) {
+        captioned[i].b.setAttribute("data-bare", "");
+        excess -= captioned[i].width;
+      }
+      for (let i = captioned.length - 1; i >= 0 && over(); i--) captioned[i].b.setAttribute("data-bare", "");
+    }
     if (!over()) return;
     more.setAttribute("data-need", "");
     const shown = [...actions.children].filter((el): el is HTMLElement => el !== more && el instanceof HTMLElement && el.offsetWidth > 0);
@@ -418,6 +473,9 @@ export function modal(opts: {
     // (it is active again by now).
     if (returnFocus?.isConnected) returnFocus.focus();
     document.removeEventListener("keydown", onKey, true);
+    // Fading out, it no longer takes clicks: a click right after "닫기" (a
+    // toolbar button, a session) goes to what is under it, not to the dimming.
+    backdrop.classList.add("closing");
     backdrop.classList.remove("show");
     setTimeout(() => backdrop.remove(), 180);
     fieldWatch.disconnect();
@@ -506,8 +564,12 @@ export function confirmDialog(opts: {
   /** Start with the cancel button focused, so an Enter meant for something
    * else (a popup that appears while the user types) does not confirm. */
   focusCancel?: boolean;
+  /** Aborted: the question went away (the connection attempt that asked it
+   * ended); the dialog closes unanswered (false). */
+  signal?: AbortSignal;
 }): Promise<boolean> {
   return new Promise((resolve) => {
+    if (opts.signal?.aborted) return resolve(false);
     let result = false;
     const m = modal({
       title: opts.title,
@@ -519,6 +581,7 @@ export function confirmDialog(opts: {
                <button class="btn ${opts.danger ? "btn-danger" : "btn-primary"}" data-ok>${esc(opts.confirm ?? "확인")}</button>`,
       onClose: () => resolve(result),
     });
+    opts.signal?.addEventListener("abort", () => m.close(), { once: true });
     const ok = m.root.querySelector<HTMLButtonElement>("[data-ok]")!;
     const confirm = () => {
       if (result) return;
@@ -775,6 +838,8 @@ export interface MenuItem {
    * an address is): shown plainly, not as a greyed-out item, and skipped by
    * the arrow keys. */
   heading?: boolean;
+  /** More words a menu's filter box finds the item by (an address), never shown. */
+  search?: string;
 }
 
 /** The open context menu's close: there is one at a time. */
@@ -786,9 +851,18 @@ export function closeContextMenu() {
   openMenuClose?.();
 }
 
-export function contextMenu(x: number, y: number, items: (MenuItem | "-")[]) {
+/** `filter`: a search box over the items, with that placeholder, which takes
+ * the focus (a long list opened on purpose, such as the open tabs): typing
+ * narrows the items by their words as shown and their `search` words, Enter
+ * picks the first one left, ↓ goes into the list. */
+export function contextMenu(x: number, y: number, items: (MenuItem | "-")[], opts: { filter?: string } = {}) {
   closeContextMenu();
   const menu = h("div", { class: "ctx-menu", role: "menu" });
+  const filterBox = opts.filter
+    ? h("input", { type: "search", class: "list-search ctx-filter", placeholder: opts.filter, "aria-label": opts.filter, spellcheck: "false", autocomplete: "off" })
+    : null;
+  if (filterBox) menu.appendChild(filterBox);
+  const extra = new Map<HTMLElement, string>();
   for (const item of items) {
     if (item === "-") {
       menu.appendChild(h("div", { class: "ctx-sep" }));
@@ -813,11 +887,35 @@ export function contextMenu(x: number, y: number, items: (MenuItem | "-")[]) {
       }`,
     );
     if (item.disabled) btn.setAttribute("disabled", "");
+    if (item.search) extra.set(btn, item.search.toLowerCase());
     btn.addEventListener("click", () => {
       close();
       item.action?.();
     });
     menu.appendChild(btn);
+  }
+  if (filterBox) {
+    const none = h("div", { class: "ctx-none", role: "presentation" }, "일치하는 항목이 없습니다");
+    none.hidden = true;
+    menu.appendChild(none);
+    filterBox.addEventListener("input", () => {
+      const words = filterBox.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      let shown = 0;
+      // The words as shown (in the language on screen), read when typed: a menu is short.
+      for (const b of menu.querySelectorAll<HTMLElement>(".ctx-item")) {
+        const hay = `${b.textContent ?? ""} ${extra.get(b) ?? ""}`.toLowerCase();
+        b.hidden = !words.every((w) => hay.includes(w));
+        if (!b.hidden) shown++;
+      }
+      menu.querySelectorAll<HTMLElement>(".ctx-sep, .ctx-head").forEach((el) => (el.hidden = words.length > 0));
+      none.hidden = shown > 0;
+    });
+    filterBox.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        enabledItems()[0]?.click();
+      }
+    });
   }
   document.body.appendChild(menu);
   const r = menu.getBoundingClientRect();
@@ -825,7 +923,8 @@ export function contextMenu(x: number, y: number, items: (MenuItem | "-")[]) {
   menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - r.width - 8))}px`;
   menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - r.height - 8))}px`;
   const opener = document.activeElement as HTMLElement | null;
-  const enabledItems = () => [...menu.querySelectorAll<HTMLButtonElement>(".ctx-item:not([disabled])")];
+  filterBox?.focus();
+  const enabledItems = () => [...menu.querySelectorAll<HTMLButtonElement>(".ctx-item:not([disabled]):not([hidden])")];
   const close = () => {
     if (openMenuClose === close) openMenuClose = null;
     const hadFocus = menu.contains(document.activeElement);
@@ -852,7 +951,8 @@ export function contextMenu(x: number, y: number, items: (MenuItem | "-")[]) {
       // Arrow / Home / End move a roving focus through the enabled items; the
       // focused <button> activates on Enter or Space by itself. The menu is not
       // focused on open, so a mouse user is never pulled into it.
-      if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
+      const inFilter = !!filterBox && document.activeElement === filterBox;
+      if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key) && !(inFilter && (e.key === "Home" || e.key === "End"))) {
         const list = enabledItems();
         if (!list.length) return;
         e.preventDefault();
@@ -867,7 +967,7 @@ export function contextMenu(x: number, y: number, items: (MenuItem | "-")[]) {
       }
       // Typeahead: a letter jumps to the next item starting with it. Only while
       // the menu has the focus, so typing into a terminal is never taken.
-      if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey && menu.contains(document.activeElement)) {
+      if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey && menu.contains(document.activeElement) && !inFilter) {
         const list = enabledItems();
         const ch = e.key.toLocaleLowerCase();
         const at = list.indexOf(document.activeElement as HTMLButtonElement);

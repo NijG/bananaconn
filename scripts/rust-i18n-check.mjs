@@ -1,6 +1,7 @@
 // Check that the Korean messages the Rust backend returns (errors shown in
 // toasts and dialogs) are in the dictionaries: every Korean string literal
-// in src-tauri/src (tests and comments left out), with its format!
+// in src-tauri/src and in the RDP helper (rdp-helper/src: its errors reach the
+// RDP tab's card and login dialog) (tests and comments left out), with its format!
 // placeholders filled in, must translate into English with no Korean left.
 // Strings that never reach the screen are listed in NOT_SHOWN with why.
 //
@@ -40,12 +41,14 @@ const NOT_SHOWN = new Map([
   ["UPDATE_AUTH::{root}::이 PC가 이미 다른 계정으로 {root} 에 연결되어 있습니다. 탐색기에서 연결을 끊거나 로그아웃한 뒤 다시 시도하세요", "parsed by updates.ts"],
 ]);
 
-const dir = path.join(root, "src-tauri", "src");
+const dirs = [path.join(root, "src-tauri", "src"), path.join(root, "rdp-helper", "src")];
+const sources = dirs.flatMap((dir) => fs.readdirSync(dir).filter((n) => n.endsWith(".rs") && !n.endsWith("tests.rs")).map((n) => path.join(dir, n)));
 const missing = [];
 const seen = new Set();
-for (const f of fs.readdirSync(dir).filter((n) => n.endsWith(".rs") && !n.endsWith("tests.rs"))) {
+for (const file of sources) {
+  const f = path.relative(root, file).replace(/\\/g, "/");
   // A Windows checkout (CI) has CRLF line ends; the test marker below is LF.
-  let src = fs.readFileSync(path.join(dir, f), "utf8").replace(/\r\n/g, "\n");
+  let src = fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n");
   const testAt = src.indexOf("#[cfg(test)]\nmod tests");
   if (testAt >= 0) src = src.slice(0, testAt);
   src = src.replace(/\/\/[^\n]*/g, "");
@@ -63,7 +66,7 @@ for (const f of fs.readdirSync(dir).filter((n) => n.endsWith(".rs") && !n.endsWi
   }
 }
 // A NOT_SHOWN entry that is gone from the code is stale.
-const stale = [...NOT_SHOWN.keys()].filter((k) => !fs.readdirSync(dir).some((f) => f.endsWith(".rs") && fs.readFileSync(path.join(dir, f), "utf8").includes(`"${k}"`)));
+const stale = [...NOT_SHOWN.keys()].filter((k) => !sources.some((file) => fs.readFileSync(file, "utf8").includes(`"${k}"`)));
 if (missing.length || stale.length) {
   for (const m of missing) console.error(`not in the dictionaries: ${m}`);
   for (const s of stale) console.error(`NOT_SHOWN entry no longer in the code: ${s}`);

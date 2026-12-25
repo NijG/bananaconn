@@ -25,6 +25,8 @@ export interface FileEntry {
   size: number;
   modified: number | null;
   perm: string | null;
+  /** A local file with Windows' hidden attribute (AppData, NTUSER.DAT): hidden as a dotfile is. */
+  hidden?: boolean;
 }
 
 export interface Credential {
@@ -106,6 +108,8 @@ export interface TermOpen {
   agentForward?: boolean;
   /** SSH / Telnet: terminal type told to the server; empty = automatic. */
   termType?: string;
+  /** Telnet / serial: the host's character set ("euc-kr"); empty = UTF-8 (charset.rs). */
+  charset?: string;
   rows: number;
   cols: number;
   serial?: { baud: number; dataBits: number; parity: string; stopBits: number; flow: string; io?: "fast" | "compat" } | null;
@@ -294,6 +298,19 @@ export interface SyslogMessage {
   text: string;
 }
 
+/** A line of ~/.ssh/known_hosts (term.rs KnownHost). */
+export interface KnownHost {
+  /** Host patterns as written ("10.0.0.5", "[db]:2222,10.0.0.9"); "" when hashed. */
+  hosts: string;
+  hashed: boolean;
+  /** "@cert-authority" or "@revoked", else "". */
+  marker: string;
+  keyType: string;
+  /** "SHA256:…"; "" when the key is not readable. */
+  fingerprint: string;
+  line: number;
+}
+
 export interface FileServerStatus {
   kind: FileServerKind;
   root: string;
@@ -328,6 +345,10 @@ export const api = {
   importStoreKey: (name: string, contents: number[]) => call<string>("import_store_key", { name, contents }),
   /** Remove a server's recorded host keys from ~/.ssh/known_hosts (ssh-keygen -R); true when one was there. */
   knownHostForget: (host: string, port: number, username: string) => call<boolean>("known_host_forget", { host, port, username }),
+  /** The servers recorded in ~/.ssh/known_hosts. */
+  knownHostsList: () => call<KnownHost[]>("known_hosts_list"),
+  /** Remove these names' lines from ~/.ssh/known_hosts exactly as written (no ~/.ssh/config lookup); true when one was there. */
+  knownHostsRemove: (names: string[]) => call<boolean>("known_hosts_remove", { names }),
   /** The running app's version (tauri.conf.json). */
   appVersion: async () => (isTauri ? (await import("@tauri-apps/api/app")).getVersion() : "0.7.4"),
   /** Compare the update folder's signed latest.json with this version. */
@@ -481,7 +502,7 @@ export const api = {
   /** The first line a service sends on its own (SSH, FTP, SMTP, POP3, IMAP greetings), nothing sent. */
   netBanner: (host: string, port: number) => call<string>("net_banner", { host, port }),
   netPorts: (host: string, ports: number[]) =>
-    call<{ port: number; open: boolean; ms: number | null; detail: string }[]>("net_ports", { host, ports }),
+    call<{ port: number; open: boolean; ms: number | null; state: "open" | "refused" | "timeout" | "error"; detail: string }[]>("net_ports", { host, ports }),
   /** A name's addresses; for an address, its name (PTR) when it has one (`reverse`). */
   netDns: (host: string) => call<{ addresses: string[]; name: string | null; reverse: boolean; ms: number }>("net_dns", { host }),
   /** Ping every host of network/prefix (a /22 at most): those that answered

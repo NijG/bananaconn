@@ -57,6 +57,22 @@ export function fileSessionFor(source: Session, protocol: FileProtocol): Session
   return s;
 }
 
+/** An SSH session for the shell of an SFTP session's server: SFTP rides SSH,
+ * so the same host, port, account and proxy; named by its address (the SFTP
+ * tab's name is a file tab's). */
+export function shellSessionFor(files: Session): Session {
+  const s = newSession("ssh");
+  s.id = `quick-${crypto.randomUUID()}`;
+  s.host = files.host.trim();
+  s.port = files.port;
+  s.username = files.username;
+  s.credentialId = files.credentialId;
+  s.folder = files.folder;
+  s.name = s.username ? `${s.username}@${s.host}` : s.host;
+  for (const k of PROXY_KEYS) if (files.options[k] !== undefined) s.options[k] = files.options[k];
+  return s;
+}
+
 /** Why file transfer can't reuse this session as-is, or null when it can. The
  * file backend dials the host directly, so a jump host or SSH gateway is not
  * supported; this returns a clear message instead of a silent connect failure. */

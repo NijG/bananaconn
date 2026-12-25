@@ -18,6 +18,7 @@ import {
 import { state, subscribe, updateSettings } from "./store";
 import { confirmDialog, esc, markTerms, matchesTerms, modal, searchTerms, toast } from "./ui";
 import { tr, userText } from "./i18n";
+import { onSwitchedSearch, switchedSearchButton } from "./switchedSearch";
 
 const kbd = (chord: string) => chord.split("+").map((k) => `<kbd>${esc(k)}</kbd>`).join("+");
 const same = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
@@ -67,17 +68,18 @@ export function openShortcuts() {
   const onScreen = (a: ActionDef) => (a.userLabel ? a.label : tr(a.label));
 
   // Searched as shown too: app labels and notes appear translated ("copy"
-  // finds "복사" in English); a user's snippet name only as written.
-  const matchesFilter = (a: ActionDef) =>
-    matchesTerms(
-      [a.label, a.userLabel ? "" : tr(a.label), a.note ?? "", a.note ? tr(a.note) : "", ...bindings(a.id)].join(" ").toLowerCase(),
-      searchTerms(filter),
-    );
+  // finds "복사" in English); a user's snippet name only as written. And by
+  // the words the command palette finds it by ("서버" for Syslog 수신).
+  const hay = (a: ActionDef) =>
+    [a.label, a.userLabel ? "" : tr(a.label), a.note ?? "", a.note ? tr(a.note) : "", a.words ?? "", ...bindings(a.id)].join(" ").toLowerCase();
+  /** The search's words, read once per drawing (not once per action). */
+  let filterTerms: string[] = [];
+  const matchesFilter = (a: ActionDef) => matchesTerms(hay(a), filterTerms);
 
   const row = (a: ActionDef) => {
     const keys = bindings(a.id);
     const changed = !same(keys, a.keys);
-    const terms = searchTerms(filter);
+    const terms = filterTerms;
     return `<tr data-id="${esc(a.id)}"${changed ? ' class="changed"' : ""}>
         <td class="sc-label">${
           // While searching, the words found are marked: the label and note in
@@ -122,8 +124,21 @@ export function openShortcuts() {
     return html;
   };
 
+  const fixedHay = (f: (typeof FIXED)[number]) => `${f.label} ${tr(f.label)} ${f.keys}`.toLowerCase();
+  /** Nothing for "tjqj": "서버" typed with 한/영 the other way, offered when
+   * that finds shortcuts (worked out only when nothing was found). */
+  const switchedSearch = () =>
+    switchedSearchButton(
+      filter,
+      (terms) =>
+        ACTIONS.some((a) => matchesTerms(hay(a), terms)) ||
+        state.snippets.some((x) => matchesTerms(hay(snippetAction(x)), terms)) ||
+        FIXED.some((f) => matchesTerms(fixedHay(f), terms)),
+    );
+
   const render = () => {
-    const fixed = FIXED.filter((f) => matchesTerms(`${f.label} ${tr(f.label)} ${f.keys}`.toLowerCase(), searchTerms(filter)));
+    filterTerms = searchTerms(filter);
+    const fixed = FIXED.filter((f) => matchesTerms(fixedHay(f), filterTerms));
     const open = new Set([...list.querySelectorAll<HTMLDetailsElement>("details.sc-group[open] summary")].map((s) => s.firstChild?.textContent?.trim()));
     list.innerHTML =
       SCOPES.map(({ scope, label }) => section(label, ACTIONS.filter((a) => a.scope === scope))).join("") +
@@ -131,7 +146,7 @@ export function openShortcuts() {
       (fixed.length
         ? `<h4>바꿀 수 없는 키</h4><table class="shortcut-table fixed"><tbody>${fixed.map((f) => `<tr><td class="sc-label">${esc(f.label)}</td><td class="sc-keys">${f.keys.split(" ").map((k) => (k.includes("+") ? kbd(k) : `<kbd>${esc(k)}</kbd>`)).join(" ")}</td><td></td></tr>`).join("")}</tbody></table>`
         : "") ||
-      `<p class="muted">"${esc(userText(filter))}"와 일치하는 단축키가 없습니다.</p>`;
+      `<div class="sc-none"><p class="muted">"${esc(userText(filter))}"와 일치하는 단축키가 없습니다.</p>${switchedSearch()}</div>`;
     list.querySelectorAll<HTMLDetailsElement>("details.sc-group").forEach((d) => {
       if (open.has(d.querySelector("summary")?.firstChild?.textContent?.trim())) d.open = true;
     });
@@ -176,6 +191,7 @@ export function openShortcuts() {
     render();
   }
 
+  onSwitchedSearch(list, search);
   list.addEventListener("click", (e) => {
     const target = e.target as HTMLElement;
     const id = target.closest<HTMLElement>("tr[data-id]")?.dataset.id;

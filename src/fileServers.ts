@@ -87,7 +87,8 @@ async function refreshStatus() {
  * the Cisco IOS commands a device runs to use it, the address filled in, to
  * copy (never typed into a terminal from here). Backing a device's
  * configuration up to this PC needs the server to take uploads. */
-function deviceCommands(s: FileServerStatus): string {
+function deviceCommands(s: FileServerStatus, username: string): string {
+  if (s.kind === "http") return httpCommands(s, username);
   if (s.kind !== "tftp" || s.port !== 69) return "";
   const ip = s.addresses.map((a) => /^tftp:\/\/(\d{1,3}(?:\.\d{1,3}){3}):\d+$/.exec(a)?.[1]).find((a) => a && a !== "127.0.0.1");
   if (!ip) return "";
@@ -101,10 +102,33 @@ function deviceCommands(s: FileServerStatus): string {
     [`tftp ${ip} put FILE`, "장비의 파일을 이 PC로 (FILE을 파일 이름으로)", noUpload, "Huawei · H3C"],
     [`tftp ${ip} get FILE`, "이 PC의 파일을 장비로 (FILE을 파일 이름으로)", "", "Huawei · H3C"],
   ];
-  // Folded until wanted: the running server's window stays its height. Each
-  // command on one line with the system it is for, what it does in its
-  // tooltip; a reason it cannot work (a read-only server) beside it.
-  return `<details class="tftp-cmds"><summary class="muted small" title="장비에서 쓸 명령 (눌러서 복사)">${icon("SquareTerminal", 13)}<span>장비용 명령</span></summary>${rows
+  return commandList(rows, "장비용 명령", "장비에서 쓸 명령 (눌러서 복사)");
+}
+
+/** For the HTTP server reachable from other PCs: the commands that fetch a
+ * file from it on a device or another PC, this PC's address and port filled
+ * in (and the user, when it asks for one: the password is left for the
+ * command to ask, or as PASSWORD to put in, as it is not kept). In
+ * PowerShell 5.1 "curl" is Invoke-WebRequest: Windows gets curl.exe. */
+function httpCommands(s: FileServerStatus, username: string): string {
+  const ip = s.addresses.map((a) => /^http:\/\/(\d{1,3}(?:\.\d{1,3}){3}):\d+$/.exec(a)?.[1]).find((a) => a && a !== "127.0.0.1");
+  if (!ip) return "";
+  const host = `${ip}:${s.port}`;
+  const user = s.auth ? (username && !/[:@/\s"']/.test(username) ? username : "USER") : "";
+  const curl = user ? `-u ${user} ` : "";
+  const rows: [string, string, string, string][] = [
+    [`copy http://${user ? `${user}:PASSWORD@` : ""}${host}/FILE flash:`, user ? "이 PC의 파일을 장비로 (PASSWORD와 FILE을 바꿔서)" : "이 PC의 파일을 장비로 (FILE을 파일 이름으로)", "", "Cisco IOS"],
+    [`curl ${curl}-O http://${host}/FILE`, "이 PC의 파일을 내려받기 (FILE을 파일 이름으로)", "", "Linux"],
+    [`curl.exe ${curl}-O http://${host}/FILE`, "이 PC의 파일을 내려받기 (FILE을 파일 이름으로)", "", "Windows"],
+  ];
+  return commandList(rows, "내려받는 명령", "다른 장비·PC에서 쓸 명령 (눌러서 복사)");
+}
+
+/** Folded until wanted: the running server's window stays its height. Each
+ * command on one line with the system it is for, what it does in its
+ * tooltip; a reason it cannot work (a read-only server) beside it. */
+export function commandList(rows: [string, string, string, string][], label: string, tip: string): string {
+  return `<details class="tftp-cmds"><summary class="muted small" title="${esc(tip)}">${icon("SquareTerminal", 13)}<span>${esc(label)}</span></summary>${rows
     .map(
       ([cmd, what, note, system]) =>
         `<button type="button" class="ftpd-addr" data-cmd="${esc(cmd)}" title="${esc(what)}">${icon("Copy", 13)}<code data-i18n-skip>${esc(cmd)}</code><span class="muted small" data-i18n-skip>${esc(system)}</span>${
@@ -167,7 +191,7 @@ export function openFileServer(kind: FileServerKind) {
             <label class="field"><span>포트</span><input name="port" type="number" min="1" max="65535" value="${p.port}"/></label>
             ${kind === "http" ? `<label class="field"><span>사용자 이름 (선택)</span><input name="username" spellcheck="false" value="${esc(p.username)}"/></label>` : "<span></span>"}
           </div>
-          ${kind === "http" ? `<label class="field"><span>비밀번호 <small class="muted">· 비우면 인증 없이 공개, 저장하지 않습니다</small></span><input name="password" type="password" autocomplete="new-password"/></label>` : ""}
+          ${kind === "http" ? `<label class="field"><span>비밀번호 <small class="muted">· 4자 이상, 비우면 인증 없이 공개, 저장하지 않습니다</small></span><input name="password" type="password" autocomplete="new-password"/></label>` : ""}
           <div class="check-grid">
             ${
               kind === "tftp"
@@ -195,6 +219,17 @@ export function openFileServer(kind: FileServerKind) {
   const logBox = m.root.querySelector<HTMLElement>(".ftpd-log")!;
   const toggle = m.root.querySelector<HTMLButtonElement>("[data-toggle]")!;
   let busy = false;
+
+  // Keeping the previous file is about uploads: with read-only on, nothing is
+  // uploaded (the server ignores it then), so it is greyed out and says why.
+  const syncKeep = () => {
+    const kp = field("keepPrevious");
+    if (!kp) return;
+    const ro = field("readOnly")!.checked;
+    kp.disabled = !!status[kind] || busy || ro;
+    kp.closest("label")!.title = ro && !status[kind] ? "읽기 전용을 끄면 쓸 수 있습니다" : "";
+  };
+  field("readOnly")?.addEventListener("change", syncKeep);
 
   // Every log event calls render(): the state box and controls are touched
   // only when what they show changed, and only new log rows are added.
@@ -229,6 +264,7 @@ export function openFileServer(kind: FileServerKind) {
     if (controls !== drawnControls) {
       drawnControls = controls;
       form.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button").forEach((el) => (el.disabled = !!s || busy));
+      syncKeep();
       // Greyed out with no word why: said over the fields.
       form.title = s ? "서버가 실행 중이라 설정을 바꿀 수 없습니다. 바꾸려면 먼저 서버를 중지하세요" : "";
       toggle.disabled = busy;
@@ -240,9 +276,9 @@ export function openFileServer(kind: FileServerKind) {
            <span class="muted">${esc(userText(s.root))} · ${s.readOnly ? "읽기 전용" : "읽기/쓰기"}${s.keepPrevious ? " · 이전 파일 보관" : ""}${s.auth ? " · 인증 사용" : ""}</span></div>
          <div class="ftpd-addrs">${s.addresses
            .map((a) => `<button type="button" class="ftpd-addr" data-addr="${esc(a)}" title="주소 복사">${icon("Copy", 13)}<code>${esc(a)}</code></button>`)
-           .join("")}${deviceCommands(s)}</div>
+           .join("")}${deviceCommands(s, field("username")?.value.trim() ?? "")}</div>
          ${s.addresses.some((a) => isPublicAddress(a.replace(/^\w+:/, "ftp:"))) ?`<p class="ftpd-public">${icon("ShieldAlert", 14)}이 PC는 공인 IP를 쓰고 있어 방화벽이 허용하면 인터넷에서 접속을 시도할 수 있습니다.</p>` : ""}`
-      : `<div class="ftpd-off"><span class="sb-dot idle"></span><b>중지됨</b><span class="muted">폴더를 고르고 서버를 시작하세요.</span></div>`;
+      : `<div class="ftpd-off"><span class="sb-dot idle"></span><b>중지됨</b><span class="muted">${field("root")?.value.trim() ? "설정을 확인하고 서버 시작을 누르세요." : "폴더를 고르고 서버를 시작하세요."}</span></div>`;
     if (html !== drawnState) {
       drawnState = html;
       stateBox.innerHTML = html;
@@ -263,6 +299,8 @@ export function openFileServer(kind: FileServerKind) {
     render();
   });
   form.addEventListener("submit", (e) => e.preventDefault());
+  // The stopped state's hint follows the folder field (cheap: drawn only when it changed).
+  field("root")?.addEventListener("input", () => render());
 
   toggle.addEventListener("click", async () => {
     if (busy) return;
@@ -297,6 +335,13 @@ export function openFileServer(kind: FileServerKind) {
           username: field("username")?.value.trim() ?? "",
           password: field("password")?.value ?? "",
         };
+        // The server refuses a user name without a password (or the other way
+        // round) with this same message: the field to fill is pointed at here.
+        // Its length is counted in UTF-8 bytes, as the server counts it.
+        if (kind === "http" && (cfg.username || cfg.password) && (!cfg.username || new TextEncoder().encode(cfg.password).length < 4)) {
+          bad = field(cfg.username ? "password" : "username");
+          throw new Error("사용자 이름과 4자 이상의 비밀번호를 함께 정하세요(인증을 쓰지 않으려면 둘 다 비우세요)");
+        }
         if (kind === "http" && cfg.lan && !cfg.username)
           toast("인증 없이 다른 PC에 공개합니다. 폴더의 모든 파일을 누구나 내려받을 수 있습니다.", "warn", 6000);
         const { password: _pw, ...prefs } = cfg;

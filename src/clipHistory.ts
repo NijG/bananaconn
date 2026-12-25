@@ -3,10 +3,12 @@
 
 import { clearClipboardHistory, clipboardHistory, removeClipboardHistory, writeClipboard } from "./clipboard";
 import { icon } from "./icons";
-import { tr } from "./i18n";
+import { tr, userText } from "./i18n";
 import { esc, filterClear, markTerms, matchesTerms, modal, searchTerms, toast } from "./ui";
 
-export function openClipboardHistory() {
+/** `into`: the connected terminal it was opened over; a pick is pasted
+ * there too (Shift: copied only). */
+export function openClipboardHistory(into?: { name: string; paste(text: string): void }) {
   const m = modal({
     title: "클립보드 히스토리",
     icon: "ClipboardList",
@@ -14,6 +16,7 @@ export function openClipboardHistory() {
     // Only the copied texts are skipped (on .clip-item): the delete buttons'
     // tooltips and the "nothing yet" note are app text to translate.
     body: `<label class="pane-filter clip-filter">${icon("Search", 13)}<input placeholder="필터" spellcheck="false"/>${filterClear()}</label>
+      ${into ? `<p class="muted small clip-into" hidden>${icon("ClipboardPaste", 13)}<span>${esc(`클릭하거나 Enter를 누르면 복사하고 ${userText(into.name)} 탭에 바로 붙여넣습니다. Shift를 누른 채 고르면 복사만 합니다.`)}</span></p>` : ""}
       <p class="muted small clip-hint" hidden>Ctrl+클릭으로 여러 개를 고르면 고른 순서대로 한 줄에 하나씩 한꺼번에 복사할 수 있습니다.</p>
       <div class="clip-hist"></div>`,
     footer: `<button class="btn" data-close>닫기</button><button class="btn btn-danger-ghost" data-clear>${icon("Trash2", 14)}기록 지우기</button><button class="btn btn-primary" data-join hidden>${icon("Copy", 14)}<span></span></button>`,
@@ -22,6 +25,7 @@ export function openClipboardHistory() {
   const filter = m.root.querySelector<HTMLInputElement>(".clip-filter input")!;
   const filterBox = m.root.querySelector<HTMLElement>(".clip-filter")!;
   const hint = m.root.querySelector<HTMLElement>(".clip-hint")!;
+  const intoHint = m.root.querySelector<HTMLElement>(".clip-into");
   const clearBtn = m.root.querySelector<HTMLElement>("[data-clear]");
   const joinBtn = m.root.querySelector<HTMLButtonElement>("[data-join]")!;
 
@@ -45,9 +49,10 @@ export function openClipboardHistory() {
     picked = picked.filter((t) => all.includes(t));
     filterBox.hidden = all.length < 2;
     hint.hidden = all.length < 2;
+    if (intoHint) intoHint.hidden = !all.length;
     // The count in the screen language (the button's text is set here, not translated in place).
     joinBtn.hidden = picked.length < 2;
-    joinBtn.querySelector("span")!.textContent = tr(`선택한 ${picked.length}개 복사`);
+    joinBtn.querySelector("span")!.textContent = into ? tr(`선택한 ${picked.length}개 붙여넣기`) : tr(`선택한 ${picked.length}개 복사`);
     if (!all.length) {
       // What comes here (writeClipboard: the app's own copies) and what never does.
       list.innerHTML = `<p class="muted small">복사한 내용이 아직 없습니다.</p>
@@ -70,9 +75,11 @@ export function openClipboardHistory() {
       : `<p class="muted small">필터에 맞는 항목이 없습니다</p>`;
   };
 
-  const pick = (t: string) => {
+  /** `copyOnly`: Shift held: not pasted into the terminal it was opened over. */
+  const pick = (t: string, copyOnly = false) => {
     void writeClipboard(t);
     m.close();
+    if (into && !copyOnly) return into.paste(t);
     toast("복사했습니다. 붙여넣으세요", "success", 2000);
   };
 
@@ -99,17 +106,19 @@ export function openClipboardHistory() {
       list.querySelector<HTMLElement>(`[data-pick="${drawn.indexOf(t)}"]`)?.focus();
       return;
     }
-    pick(t);
+    pick(t, e.shiftKey);
   });
 
-  joinBtn.addEventListener("click", () => {
+  joinBtn.addEventListener("click", (e) => {
     if (picked.length < 2) return;
     // One per line, each without the line break it may end with (a line copied
     // whole); joined with Windows' line break when one of them has it inside.
     const eol = picked.some((t) => t.replace(/\r?\n$/, "").includes("\r\n")) ? "\r\n" : "\n";
-    void writeClipboard(picked.map((t) => t.replace(/\r?\n$/, "")).join(eol));
+    const joined = picked.map((t) => t.replace(/\r?\n$/, "")).join(eol);
+    void writeClipboard(joined);
     const n = picked.length;
     m.close();
+    if (into && !e.shiftKey) return into.paste(joined);
     toast(`${n}개를 한 줄에 하나씩 복사했습니다`, "success", 2500);
   });
 
@@ -118,9 +127,9 @@ export function openClipboardHistory() {
   filter.addEventListener("keydown", (e) => {
     if (e.key !== "Enter" || e.isComposing) return;
     e.preventDefault();
-    if (picked.length >= 2) return joinBtn.click();
+    if (picked.length >= 2) return void joinBtn.dispatchEvent(new MouseEvent("click", { shiftKey: e.shiftKey }));
     const first = shown().items[0];
-    if (first) pick(first.t);
+    if (first) pick(first.t, e.shiftKey);
   });
 
   clearBtn?.addEventListener("click", () => {

@@ -118,6 +118,7 @@ async function reviewImport(title: string, parsed: ParsedImport, tunnels = 0, ex
   const repairs = new Set(keyLinks.filter((k) => !freshIds.has(k.session.id)).map((k) => k.session)).size;
   const savedPasswords = (parsed.savedPasswords ?? []).filter((id) => freshIds.has(id)).length;
   const routeNotes = (parsed.routeNotes ?? []).filter((n) => freshIds.has(n.sessionId)).map((n) => ({ name: target.get(n.sessionId)!.name, route: n.route }));
+  const charsetNotes = (parsed.charsetNotes ?? []).filter((id) => freshIds.has(id)).map((id) => target.get(id)!.name);
   return new Promise((resolve) => {
     const counts = Object.entries(
       fresh.reduce<Record<string, number>>((acc, s) => ((acc[s.protocol] = (acc[s.protocol] ?? 0) + 1), acc), {}),
@@ -186,6 +187,15 @@ async function reviewImport(title: string, parsed: ParsedImport, tunnels = 0, ex
                   .slice(0, 3)
                   .map((n) => `<span data-i18n-skip>${esc(n.name)} (${esc(n.route)})</span>`)
                   .join(", ")}${routeNotes.length > 3 ? ` <span>외 ${routeNotes.length - 3}개 세션</span>` : ""}`
+              : ""
+          }
+          ${
+            // Each name kept as written (data-i18n-skip).
+            charsetNotes.length
+              ? `<br><span class="import-warn">원래 프로그램에서 EUC-KR 같은 문자 인코딩을 쓰던 SSH 세션 ${charsetNotes.length}개는 한글이 깨지면 서버의 언어 설정을 UTF-8로 맞추세요(예: export LANG=ko_KR.UTF-8):</span> ${charsetNotes
+                  .slice(0, 3)
+                  .map((n) => `<span data-i18n-skip>${esc(n)}</span>`)
+                  .join(", ")}${charsetNotes.length > 3 ? ` <span>외 ${charsetNotes.length - 3}개 세션</span>` : ""}`
               : ""
           }
           ${savedPasswords ? `<br><span class="muted">원래 프로그램에 비밀번호가 저장되어 있던 세션 ${savedPasswords}개는 비밀번호를 가져오지 않으므로 연결할 때 입력해야 합니다.</span>` : ""}
